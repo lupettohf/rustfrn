@@ -25,6 +25,7 @@ const LOGIN_TIME: Duration = Duration::from_secs(30);
 pub mod flag {
     pub const DIFF: u32 = 3;
     pub const NOLIST: u32 = 1;
+    pub const COUNT: u32 = 2;
     pub const SOUND_ACK: u32 = 4;
     pub const UTF8: u32 = 8;
     pub const SHORT_FRAMES: u32 = 0x10;
@@ -181,113 +182,125 @@ fn plain_line(s: &mut TcpStream, max: usize) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&l).trim_end().to_owned())
 }
 
+/// Has the proxy connect us to the server.
 fn through_proxy(s: &mut TcpStream, p: &Proxy, host: &str, port: u16) -> Result<(), String> {
-    let io = |e: io::Error| error_text(&e);
     let limit = Some(Duration::from_secs(p.connect_timeout));
-    s.set_read_timeout(limit).map_err(io)?;
-    s.set_write_timeout(limit).map_err(io)?;
-    let ip: Option<IpAddr> = host.parse().ok();
+    s.set_read_timeout(limit).map_err(|e| error_text(&e))?;
+    s.set_write_timeout(limit).map_err(|e| error_text(&e))?;
     match p.kind {
-        ProxyType::None => {}
-        ProxyType::Http => {
-            let name = if matches!(ip, Some(IpAddr::V6(_))) { format!("[{host}]") } else { host.to_owned() };
-            let mut r = format!("CONNECT {name}:{port} HTTP/1.0\r\n");
-            if !p.username.is_empty() {
-                let cred = STANDARD.encode(format!("{}:{}", p.username, p.password));
-                r.push_str(&format!("Proxy-Authorization: Basic {cred}\r\n"));
-            }
-            r.push_str("\r\n");
-            s.write_all(r.as_bytes()).map_err(io)?;
-            let status = plain_line(s, 1024).map_err(io)?;
-            let mut f = status.splitn(3, ' ');
-            let code: i32 = f.nth(1).and_then(|c| c.parse().ok()).unwrap_or(-1);
-            if code != 200 {
-                return Err(format!("HTTP Proxy error {code}: {}", crate::lists::clean(f.next().unwrap_or(""))));
-            }
-            for _ in 0..100 {
-                if plain_line(s, 8192).map_err(io)?.is_empty() {
-                    return Ok(());
-                }
-            }
-            return Err("HTTP Proxy error -1: too many headers".into());
-        }
-        ProxyType::Socks4 => {
-            let mut r = vec![4, 1];
-            r.extend(port.to_be_bytes());
-            let v4 = match ip {
-                Some(IpAddr::V4(a)) => Some(a.octets()),
-                _ => None,
-            };
-            r.extend(v4.unwrap_or([0, 0, 0, 1]));
-            r.extend(p.username.bytes().filter(|b| *b != 0));
-            r.push(0);
-            if v4.is_none() {
-                r.extend(host.bytes());
-                r.push(0);
-            }
-            s.write_all(&r).map_err(io)?;
-            let mut a = [0; 8];
-            s.read_exact(&mut a).map_err(io)?;
-            if a[1] != 0x5A {
-                return Err(format!("SOCKS4 proxy refused the connection ({:#04x})", a[1]));
-            }
-        }
-        ProxyType::Socks5 => {
-            let auth = !p.username.is_empty();
-            s.write_all(if auth { &[5, 2, 2, 0] } else { &[5, 1, 0] }).map_err(io)?;
-            let mut a = [0; 2];
-            s.read_exact(&mut a).map_err(io)?;
-            match a {
-                [5, 0] => {}
-                [5, 2] if auth => {
-                    let (u, w) = (p.username.as_bytes(), p.password.as_bytes());
-                    if u.len() > 255 || w.len() > 255 {
-                        return Err("SOCKS5 proxy: user name or password is too long".into());
-                    }
-                    let r = [&[1, u.len() as u8], u, &[w.len() as u8], w].concat();
-                    s.write_all(&r).map_err(io)?;
-                    s.read_exact(&mut a).map_err(io)?;
-                    if a[1] != 0 {
-                        return Err("SOCKS5 proxy: wrong user name or password".into());
-                    }
-                }
-                _ => return Err("SOCKS5 proxy: no acceptable authentication method".into()),
-            }
-            let mut r = vec![5, 1, 0];
-            match ip {
-                Some(IpAddr::V4(a)) => {
-                    r.push(1);
-                    r.extend(a.octets());
-                }
-                Some(IpAddr::V6(a)) => {
-                    r.push(4);
-                    r.extend(a.octets());
-                }
-                None => {
-                    let len = u8::try_from(host.len()).map_err(|_| "Socket error: Host not found")?;
-                    r.extend([3, len]);
-                    r.extend(host.bytes());
-                }
-            }
-            r.extend(port.to_be_bytes());
-            s.write_all(&r).map_err(io)?;
-            let mut h = [0; 4];
-            s.read_exact(&mut h).map_err(io)?;
-            if h[1] != 0 {
-                return Err(format!("SOCKS5 proxy refused the connection ({:#04x})", h[1]));
-            }
-            let len = match h[3] {
-                1 => 4,
-                4 => 16,
-                _ => {
-                    let mut l = [0];
-                    s.read_exact(&mut l).map_err(io)?;
-                    usize::from(l[0])
-                }
-            };
-            s.read_exact(&mut vec![0; len + 2]).map_err(io)?;
+        ProxyType::None => Ok(()),
+        ProxyType::Http => http_connect(s, p, host, port),
+        ProxyType::Socks4 => socks4_connect(s, p, host, port),
+        ProxyType::Socks5 => socks5_connect(s, p, host, port),
+    }
+}
+
+fn http_connect(s: &mut TcpStream, p: &Proxy, host: &str, port: u16) -> Result<(), String> {
+    let io = |e: io::Error| error_text(&e);
+    let ip: Option<IpAddr> = host.parse().ok();
+    let name = if matches!(ip, Some(IpAddr::V6(_))) { format!("[{host}]") } else { host.to_owned() };
+    let mut r = format!("CONNECT {name}:{port} HTTP/1.0\r\n");
+    if !p.username.is_empty() {
+        let cred = STANDARD.encode(format!("{}:{}", p.username, p.password));
+        r.push_str(&format!("Proxy-Authorization: Basic {cred}\r\n"));
+    }
+    r.push_str("\r\n");
+    s.write_all(r.as_bytes()).map_err(io)?;
+    let status = plain_line(s, 1024).map_err(io)?;
+    let mut f = status.splitn(3, ' ');
+    let code: i32 = f.nth(1).and_then(|c| c.parse().ok()).unwrap_or(-1);
+    if code != 200 {
+        return Err(format!("HTTP Proxy error {code}: {}", crate::lists::clean(f.next().unwrap_or(""))));
+    }
+    for _ in 0..100 {
+        if plain_line(s, 8192).map_err(io)?.is_empty() {
+            return Ok(());
         }
     }
+    Err("HTTP Proxy error -1: too many headers".into())
+}
+
+fn socks4_connect(s: &mut TcpStream, p: &Proxy, host: &str, port: u16) -> Result<(), String> {
+    let io = |e: io::Error| error_text(&e);
+    let ip: Option<IpAddr> = host.parse().ok();
+    let mut r = vec![4, 1];
+    r.extend(port.to_be_bytes());
+    let v4 = match ip {
+        Some(IpAddr::V4(a)) => Some(a.octets()),
+        _ => None,
+    };
+    r.extend(v4.unwrap_or([0, 0, 0, 1]));
+    r.extend(p.username.bytes().filter(|b| *b != 0));
+    r.push(0);
+    if v4.is_none() {
+        r.extend(host.bytes());
+        r.push(0);
+    }
+    s.write_all(&r).map_err(io)?;
+    let mut a = [0; 8];
+    s.read_exact(&mut a).map_err(io)?;
+    if a[1] != 0x5A {
+        return Err(format!("SOCKS4 proxy refused the connection ({:#04x})", a[1]));
+    }
+    Ok(())
+}
+
+fn socks5_connect(s: &mut TcpStream, p: &Proxy, host: &str, port: u16) -> Result<(), String> {
+    let io = |e: io::Error| error_text(&e);
+    let ip: Option<IpAddr> = host.parse().ok();
+    let auth = !p.username.is_empty();
+    s.write_all(if auth { &[5, 2, 2, 0] } else { &[5, 1, 0] }).map_err(io)?;
+    let mut a = [0; 2];
+    s.read_exact(&mut a).map_err(io)?;
+    match a {
+        [5, 0] => {}
+        [5, 2] if auth => {
+            let (u, w) = (p.username.as_bytes(), p.password.as_bytes());
+            if u.len() > 255 || w.len() > 255 {
+                return Err("SOCKS5 proxy: user name or password is too long".into());
+            }
+            let r = [&[1, u.len() as u8], u, &[w.len() as u8], w].concat();
+            s.write_all(&r).map_err(io)?;
+            s.read_exact(&mut a).map_err(io)?;
+            if a[1] != 0 {
+                return Err("SOCKS5 proxy: wrong user name or password".into());
+            }
+        }
+        _ => return Err("SOCKS5 proxy: no acceptable authentication method".into()),
+    }
+    let mut r = vec![5, 1, 0];
+    match ip {
+        Some(IpAddr::V4(a)) => {
+            r.push(1);
+            r.extend(a.octets());
+        }
+        Some(IpAddr::V6(a)) => {
+            r.push(4);
+            r.extend(a.octets());
+        }
+        None => {
+            let len = u8::try_from(host.len()).map_err(|_| "Socket error: Host not found")?;
+            r.extend([3, len]);
+            r.extend(host.bytes());
+        }
+    }
+    r.extend(port.to_be_bytes());
+    s.write_all(&r).map_err(io)?;
+    let mut h = [0; 4];
+    s.read_exact(&mut h).map_err(io)?;
+    if h[1] != 0 {
+        return Err(format!("SOCKS5 proxy refused the connection ({:#04x})", h[1]));
+    }
+    let len = match h[3] {
+        1 => 4,
+        4 => 16,
+        _ => {
+            let mut l = [0];
+            s.read_exact(&mut l).map_err(io)?;
+            usize::from(l[0])
+        }
+    };
+    s.read_exact(&mut vec![0; len + 2]).map_err(io)?;
     Ok(())
 }
 
@@ -318,7 +331,7 @@ fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// Fields as (tag, TLV digit, text, limit for 8-bit text, limit for UTF-8).
+/// Fields as (tag, text, most characters), in the charset of old servers.
 pub fn push_fields(o: &mut Vec<u8>, cs: &Charset, f: &[(&str, &str, usize)]) {
     for (k, v, max) in f {
         o.extend(format!("<{k}>").bytes());
@@ -326,6 +339,7 @@ pub fn push_fields(o: &mut Vec<u8>, cs: &Charset, f: &[(&str, &str, usize)]) {
         o.extend(format!("</{k}>").bytes());
     }
 }
+/// Fields as (digit, text, most characters) in UTF-8; empty ones are left out.
 pub fn push_tlv(o: &mut Vec<u8>, f: &[(u8, &str, usize)]) {
     for (t, v, max) in f.iter().filter(|f| !f.1.is_empty()) {
         o.push(*t);
@@ -491,12 +505,15 @@ pub fn login(c: &Config, t: &Target, password: &str, version: &str) -> Result<Se
     if std::str::from_utf8(sv).ok().and_then(|v| v.trim().parse::<i64>().ok()).is_none() {
         return Err(ConnectError::Failed(format!("Invalid server version: \"{}\"", lists::shown(sv))));
     }
-    match lists::tag(&l, "AL").ok_or_else(|| bad("No access level tag"))? {
-        b"WRONG" => return Err(ConnectError::Refused(Refusal::Wrong)),
-        b"BLOCK" => return Err(ConnectError::Refused(Refusal::Block)),
-        b"DUPL" => return Err(ConnectError::Refused(Refusal::Dupl)),
-        b"ERROR" => return Err(ConnectError::Refused(Refusal::Error)),
-        _ => {}
+    let refusal = match lists::tag(&l, "AL").ok_or_else(|| bad("No access level tag"))? {
+        b"WRONG" => Some(Refusal::Wrong),
+        b"BLOCK" => Some(Refusal::Block),
+        b"DUPL" => Some(Refusal::Dupl),
+        b"ERROR" => Some(Refusal::Error),
+        _ => None,
+    };
+    if let Some(r) = refusal {
+        return Err(ConnectError::Refused(r));
     }
     let mut info = parse_info(&l, &c.auth.charset);
     info.client_version = std::str::from_utf8(&first).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(9_999_999);
@@ -593,11 +610,15 @@ impl Incoming {
             let l = line(&mut self.r)?;
             self.size += l.len() + 32;
             if self.size > MAX_MESSAGE {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "Message is too long"));
+                return Err(invalid("Message is too long"));
             }
             out.push(l);
         }
         Ok(out)
+    }
+    /// A list whose every line has to be understood.
+    fn parsed<T>(&mut self, what: &str, parse: impl Fn(&[u8]) -> Option<T>) -> io::Result<Vec<T>> {
+        self.lines()?.iter().map(|l| parse(l).ok_or_else(|| wrong(what, l))).collect()
     }
     fn index(&mut self) -> io::Result<u16> {
         let mut b = [0; 2];
@@ -642,21 +663,11 @@ impl Incoming {
             }
             0x83 => {
                 self.index()?;
-                let l = self.lines()?;
-                Msg::List(
-                    l.iter()
-                        .map(|l| lists::person_v1(l).ok_or_else(|| wrong("Unknown client list format", l)))
-                        .collect::<Result<_, _>>()?,
-                )
+                Msg::List(self.parsed("Unknown client list format", lists::person_v1)?)
             }
             0x84 => {
                 self.index()?;
-                let l = self.lines()?;
-                Msg::Edits(
-                    l.iter()
-                        .map(|l| lists::edit(l).ok_or_else(|| wrong("Unknown client list format", l)))
-                        .collect::<Result<_, _>>()?,
-                )
+                Msg::Edits(self.parsed("Unknown client list format", lists::edit)?)
             }
             0x82 => Msg::Count(self.count()?),
             t @ (4 | 0x85) => {
@@ -664,10 +675,10 @@ impl Incoming {
                 let private = match l.pop().as_deref() {
                     Some(b"A") => false,
                     Some(b"P") => true,
-                    _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid message's private flag")),
+                    _ => return Err(invalid("Invalid message's private flag")),
                 };
                 if l.is_empty() {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Message without sender"));
+                    return Err(invalid("Message without sender"));
                 }
                 let from = text(&l.remove(0), true);
                 Msg::Text { from, text: l.iter().map(|l| text(l, t == 0x85)).collect(), private }
@@ -692,11 +703,7 @@ impl Incoming {
                 }
             }
             t @ (0x86 | 0x87 | 0x88 | 0x8B) => {
-                let l = self.lines()?;
-                let items = l
-                    .iter()
-                    .map(|l| lists::item_v1(l, t == 0x8B).ok_or_else(|| wrong("Unknown list format", l)))
-                    .collect::<Result<_, _>>()?;
+                let items = self.parsed("Unknown list format", |l| lists::item_v1(l, t == 0x8B))?;
                 match t {
                     0x86 => Msg::Blocks(items),
                     0x87 => Msg::Mutes(items),
@@ -723,13 +730,16 @@ impl Incoming {
                 line(&mut self.r)?;
                 if t == 0x92 { Msg::CacheSpeaker(n) } else { Msg::CacheAuthor(n) }
             }
-            t => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Unknown marker: {t}"))),
+            t => return Err(invalid(format!("Unknown marker: {t}"))),
         })
     }
 }
 
+fn invalid(text: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, text.into())
+}
 fn wrong(what: &str, l: &[u8]) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("{what}: {}", lists::shown(l)))
+    invalid(format!("{what}: {}", lists::shown(l)))
 }
 
 /// Asks a server whether it is alive, without logging in.

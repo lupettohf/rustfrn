@@ -111,13 +111,13 @@ pub struct Clip {
 
 /// The configured clip for an event, or `None` when switched off.
 /// Problems with the file are reported and the built-in sound is used.
-pub fn clip(c: &Config, s: Sound, file: Option<String>, mut log: impl FnMut(String)) -> Option<Clip> {
-    let i = s as usize;
-    let (name, enabled) = &c.sounds.list[i];
-    if !enabled {
-        return None;
-    }
-    let mut name = file.unwrap_or_else(|| name.clone());
+pub fn clip(c: &Config, s: Sound, file: Option<String>, log: impl FnMut(String)) -> Option<Clip> {
+    c.sounds.list[s as usize].1.then(|| forced_clip(c, s, file, log))
+}
+
+/// Like `clip`, but also for an event that is switched off.
+pub fn forced_clip(c: &Config, s: Sound, file: Option<String>, mut log: impl FnMut(String)) -> Clip {
+    let mut name = file.unwrap_or_else(|| c.sounds.list[s as usize].0.clone());
     if name.is_empty() && s == Sound::CourtesyEmptyNet {
         name = c.sounds.list[Sound::Courtesy as usize].0.clone();
     }
@@ -125,18 +125,23 @@ pub fn clip(c: &Config, s: Sound, file: Option<String>, mut log: impl FnMut(Stri
         let p = c.sounds.dir.join(&name);
         match load(&p, c.sounds.gain, c.system.convert_files) {
             Ok(blocks) => {
-                return Some(Clip { label: format!("{} [{}]", s.label(), p.display()), external: false, blocks })
+                return Clip { label: format!("{} [{}]", s.label(), p.display()), external: false, blocks }
             }
             Err(e) => log(format!("READER: external file \"{}\" {e}: use [INTERNAL]", p.display())),
         }
     }
-    Some(Clip { label: format!("{} [INTERNAL]", s.label()), external: false, blocks: s.builtin() })
+    Clip { label: format!("{} [INTERNAL]", s.label()), external: false, blocks: s.builtin() }
 }
 
 pub fn file_clip(c: &Config, p: &Path) -> Result<Clip, String> {
     load(p, c.sounds.gain, c.system.convert_files)
         .map(|blocks| Clip { label: p.display().to_string(), external: true, blocks })
         .map_err(|e| format!("READER: external file \"{}\" {e}", p.display()))
+}
+
+/// The lines of a list, without comments and empty ones.
+fn entries(text: &str) -> impl Iterator<Item = &str> {
+    text.trim_start_matches('\u{feff}').lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', ';']))
 }
 
 /// A small table file, read again when it changes.
@@ -155,13 +160,7 @@ impl Table {
         if stamp != self.stamp {
             self.stamp = stamp;
             let text = std::fs::read(p).unwrap_or_default();
-            self.lines = String::from_utf8_lossy(&text)
-                .trim_start_matches('\u{feff}')
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with(['#', ';']))
-                .map(str::to_owned)
-                .collect();
+            self.lines = entries(&String::from_utf8_lossy(&text)).map(str::to_owned).collect();
         }
         &self.lines
     }
@@ -186,11 +185,7 @@ impl Table {
 
 /// File names listed by a script, resolved in its directory.
 pub fn play_list(text: &[u8], dir: &Path) -> Vec<PathBuf> {
-    String::from_utf8_lossy(text)
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with(['#', ';']))
+    entries(&String::from_utf8_lossy(text))
         .take(100)
         .map(|l| dir.join(if l.to_lowercase().ends_with(".wav") { l.to_owned() } else { format!("{l}.wav") }))
         .collect()

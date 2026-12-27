@@ -374,6 +374,7 @@ fn tidy(p: &Path) -> PathBuf {
     p.components().collect()
 }
 
+/// Reads the values of one section.
 struct R<'a> {
     ini: &'a Ini,
     sec: &'static str,
@@ -436,31 +437,58 @@ impl Config {
         let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
         let path = cwd.join(path);
         let base = path.parent().unwrap_or(&cwd).to_owned();
-        let r = |sec| R { ini, sec, base: &base };
-        let (a, i, s, m) = (r("Auth"), r("Internet"), r("Server"), r("Manager"));
-        let (g, c, y, w) = (r("Message"), r("Command"), r("System"), r("Radio"));
-        let (u, n, h, f, e) = (r("Audio"), r("Sounds"), r("Hours"), r("Informer"), r("Recorder"));
+        let section = |sec| R { ini, sec, base: &base };
+        let system = section("System");
+        let write_dir = system.get("WriteDir").map_or_else(|| cwd.clone(), |d| tidy(&base.join(d)));
+        // The parts that can fail come first; their order decides which of
+        // several mistakes is reported.
+        Ok(Self {
+            auth: Auth::read(&section("Auth"))?,
+            internet: Internet::read(&section("Internet"))?,
+            server: Server::read(&section("Server"))?,
+            command: Command::read(&section("Command"), &system)?,
+            web: frn_web::WebConfig::from_ini(ini, path.clone(), write_dir.join("web-password.txt"), 8022)?,
+            manager: Manager::read(&section("Manager")),
+            message: Message::read(&section("Message")),
+            radio: Radio::read(&section("Radio")),
+            audio: Audio::read(&section("Audio")),
+            sounds: Sounds::read(&section("Sounds"), &write_dir),
+            hours: Hours::read(&section("Hours"), &write_dir),
+            informer: Informer::read(&section("Informer"), &write_dir),
+            recorder: Recorder::read(&section("Recorder")),
+            system: System::read(&system, &cwd, write_dir),
+            path,
+        })
+    }
 
-        let cs = a.text("CharsetName");
+    /// Relative names in the configuration start here.
+    pub fn base_dir(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("/"))
+    }
+}
+
+impl Auth {
+    fn read(r: &R) -> Result<Self, String> {
+        let cs = r.text("CharsetName");
         if cs.is_empty() {
             return Err("FRN ANSI charset is not set: parameter [Auth].CharsetName is empty".into());
         }
         let charset = Charset::new(&cs).ok_or(format!("Invalid or unknown charset name: {cs}"))?;
         let need = |k: &str, what: &str| {
-            a.get(k)
+            r.get(k)
                 .map(str::to_owned)
                 .ok_or(format!("Config: Effective [Auth].{k}: {what} is empty or wrong: \"\""))
         };
         let auth = Auth {
-            callsign: join(", ", &a.text("Callsign"), &a.text("OperatorName")),
-            city: join(" - ", &a.text("City"), &a.text("CityPart")),
+            callsign: join(", ", &r.text("Callsign"), &r.text("OperatorName")),
+            city: join(" - ", &r.text("City"), &r.text("CityPart")),
             country: need("Country", "Country")?,
             email: need("EMailAddress", "E-mail address")?,
             password: need("Password", "static password")?,
             band: need("BandChannel", "Band & Channel")?,
-            dynamic_password: a.text("DynamicPassword"),
-            description: a.text("Description"),
-            client_type: match a.text("ClientType").to_ascii_uppercase().as_str() {
+            dynamic_password: r.text("DynamicPassword"),
+            description: r.text("Description"),
+            client_type: match r.text("ClientType").to_ascii_uppercase().as_str() {
                 "CROSSLINK" | "CL" => 0,
                 "PCONLY" | "PC" => 2,
                 _ => 1,
@@ -477,8 +505,13 @@ impl Config {
         if fields.iter().any(|v| v.contains("</") || v.chars().any(char::is_control)) {
             return Err("Config: section [Auth] contains characters the FRN protocol cannot carry".into());
         }
+        Ok(auth)
+    }
+}
 
-        let kind = i.text("ProxyType").to_ascii_uppercase();
+impl Internet {
+    fn read(r: &R) -> Result<Self, String> {
+        let kind = r.text("ProxyType").to_ascii_uppercase();
         let proxy = match kind.as_str() {
             "HTTP" | "H" => Some(ProxyType::Http),
             "SOCKS4" | "S4" => Some(ProxyType::Socks4),
@@ -486,137 +519,160 @@ impl Config {
             "SYSTEM" | "SYS" => Some(ProxyType::None),
             _ => None,
         };
-        let connect_timeout = i.pos("ProxyConnectTimeout", 5, 1, 20);
+        let connect_timeout = r.pos("ProxyConnectTimeout", 5, 1, 20);
         let proxy = match proxy {
             None => None,
             Some(ProxyType::None) => system_proxy(connect_timeout),
             Some(kind) => Some(Proxy {
                 kind,
-                address: i.get("ProxyAddress").ok_or("Config: [Internet]: Proxy server address is not defined")?.into(),
-                port: i
+                address: r.get("ProxyAddress").ok_or("Config: [Internet]: Proxy server address is not defined")?.into(),
+                port: r
                     .get("ProxyPort")
                     .and_then(parse_port)
                     .ok_or("Config: [Internet]: Proxy server port is not defined")?,
-                username: i.text("ProxyUsername"),
-                password: i.text("ProxyPassword"),
+                username: r.text("ProxyUsername"),
+                password: r.text("ProxyPassword"),
                 connect_timeout,
             }),
         };
-        let internet = Internet {
+        Ok(Internet {
             proxy,
-            connect_timeout: i.pos("ConnectTimeout", 10, 1, 30),
-            activity_timeout: i.pos("ActivityTimeout", 8, 3, 30),
-            prefer_ipv4: i.bool("PreferIPv4", true),
-            only_preferred: i.bool("OnlyPrefered", false),
-        };
+            connect_timeout: r.pos("ConnectTimeout", 10, 1, 30),
+            activity_timeout: r.pos("ActivityTimeout", 8, 3, 30),
+            prefer_ipv4: r.bool("PreferIPv4", true),
+            only_preferred: r.bool("OnlyPrefered", false),
+        })
+    }
+}
 
+impl Server {
+    fn read(r: &R) -> Result<Self, String> {
         let main = Target {
-            address: s
+            address: r
                 .get("ServerAddress")
                 .ok_or("Config: [Server].ServerAddress: FRN server address is not defined")?
                 .into(),
-            port: s
+            port: r
                 .get("ServerPort")
                 .and_then(parse_port)
                 .ok_or("Config: [Server].ServerPort: FRN server port is not defined")?,
-            network: s.text("Network"),
-            use_proxy: s.bool("MainServerUseProxy", true),
+            network: r.text("Network"),
+            use_proxy: r.bool("MainServerUseProxy", true),
         };
-        let forced = s.get("ForcedBackupServerAddress").map(|address| Target {
+        let forced = r.get("ForcedBackupServerAddress").map(|address| Target {
             address: address.into(),
-            port: s.get("ForcedBackupServerPort").and_then(parse_port).unwrap_or(main.port),
-            network: s.get("ForcedBackupServerNetwork").unwrap_or(&main.network).into(),
-            use_proxy: s.bool("ForcedBackupServerUseProxy", true),
+            port: r.get("ForcedBackupServerPort").and_then(parse_port).unwrap_or(main.port),
+            network: r.get("ForcedBackupServerNetwork").unwrap_or(&main.network).into(),
+            use_proxy: r.bool("ForcedBackupServerUseProxy", true),
         });
-        let list = s.text("ProtoListFormat").to_ascii_uppercase();
-        let server = Server {
+        let list = r.text("ProtoListFormat").to_ascii_uppercase();
+        Ok(Server {
             forced,
-            backup_use_proxy: s.bool("BackupServerUseProxy", true),
-            connect_on_start: s.bool("ConnectOnStart", true),
-            reconnect_count: s.int("ServerReconnectCount", 3, 2, 10),
-            reconnect_interval: s.int("ServerReconnectInterval", 5000, 3000, 300_000) as u64,
-            backup_mode: match s.text("BackupServerMode").to_ascii_uppercase().as_str() {
+            backup_use_proxy: r.bool("BackupServerUseProxy", true),
+            connect_on_start: r.bool("ConnectOnStart", true),
+            reconnect_count: r.int("ServerReconnectCount", 3, 2, 10),
+            reconnect_interval: r.int("ServerReconnectInterval", 5000, 3000, 300_000) as u64,
+            backup_mode: match r.text("BackupServerMode").to_ascii_uppercase().as_str() {
                 "NONE" | "NO" | "N" => BackupMode::None,
                 "FORCED" | "F" => BackupMode::Forced,
                 _ => BackupMode::Yes,
             },
-            check_interval: s.pos("CheckServerInterval", 10, 1, 86_400),
-            version: s.raw("PretendAsVersion").unwrap_or(2_014_004),
-            status: match s.text("VisibleStatus").to_ascii_uppercase().as_str() {
+            check_interval: r.pos("CheckServerInterval", 10, 1, 86_400),
+            version: r.raw("PretendAsVersion").unwrap_or(2_014_004),
+            status: match r.text("VisibleStatus").to_ascii_uppercase().as_str() {
                 "NOTAVAILABLE" | "NA" | "1" => 1,
                 "ABSENT" | "AB" | "AS" | "2" => 2,
                 _ => 0,
             },
             list_diff: list.starts_with("DIFF") || list == "3",
-            speaker_info: s.bool("ProtoSpeakerInfo", false),
-            send_version: s.bool("ProtoClientVersion", true),
-            messages_from_server: s.bool("ProtoMessagesFromServer", false),
-            short_frames: s.bool("ProtoShortFrames", false),
-            session_max_time: s.get("SessionMaxTime").and_then(parse_time).unwrap_or(0).max(0),
-            tx_start_gap: s.int("TxStartGap", 0, 0, 2000) as u64,
-            rx_align: s
+            speaker_info: r.bool("ProtoSpeakerInfo", false),
+            send_version: r.bool("ProtoClientVersion", true),
+            messages_from_server: r.bool("ProtoMessagesFromServer", false),
+            short_frames: r.bool("ProtoShortFrames", false),
+            session_max_time: r.get("SessionMaxTime").and_then(parse_time).unwrap_or(0).max(0),
+            tx_start_gap: r.int("TxStartGap", 0, 0, 2000) as u64,
+            rx_align: r
                 .bool("RxAlignEnabled", false)
-                .then(|| s.int("RxAlignTime", 600, 400, 1000) as u64),
-            rxtx_script: s.path("RxTxHookScript"),
-            bad_password_script: s.path("InvalidStaticPasswordScript"),
-            zadrot: s.bool("Zadrot", false),
+                .then(|| r.int("RxAlignTime", 600, 400, 1000) as u64),
+            rxtx_script: r.path("RxTxHookScript"),
+            bad_password_script: r.path("InvalidStaticPasswordScript"),
+            zadrot: r.bool("Zadrot", false),
             main,
-        };
-        let manager = Manager {
-            address: m.get("ManagerAddress").unwrap_or("sysman.lpd-net.ru").into(),
-            port: m.get("ManagerPort").and_then(parse_port).unwrap_or(10025),
-            mode: match m.text("DynamicPasswordMode").to_ascii_uppercase().as_str() {
+        })
+    }
+}
+
+impl Manager {
+    fn read(r: &R) -> Self {
+        Manager {
+            address: r.get("ManagerAddress").unwrap_or("sysman.lpd-net.ru").into(),
+            port: r.get("ManagerPort").and_then(parse_port).unwrap_or(10025),
+            mode: match r.text("DynamicPasswordMode").to_ascii_uppercase().as_str() {
                 "NO" | "N" => DynMode::No,
                 "SOFT" => DynMode::Soft,
                 _ => DynMode::Yes,
             },
-        };
-        let message = Message {
-            auto_response: g.text("PrivateAutoResponse"),
-            hook_script: g.path("MessageHookScript"),
-            loop_protection: g.bool("LoopProtection", true),
-            loop_protection_time: g.pos("LoopProtectionTime", 60, 10, 86_400),
-        };
-        let ip = |k: &str, d| c.get(k).and_then(|v| if v == "64" { Some(IpVersion::Both) } else { IpVersion::parse(v) }).unwrap_or(d);
+        }
+    }
+}
+
+impl Message {
+    fn read(r: &R) -> Self {
+        Message {
+            auto_response: r.text("PrivateAutoResponse"),
+            hook_script: r.path("MessageHookScript"),
+            loop_protection: r.bool("LoopProtection", true),
+            loop_protection_time: r.pos("LoopProtectionTime", 60, 10, 86_400),
+        }
+    }
+}
+
+impl Command {
+    fn read(r: &R, system: &R) -> Result<Self, String> {
+        let ip = |k: &str, d| r.get(k).and_then(|v| if v == "64" { Some(IpVersion::Both) } else { IpVersion::parse(v) }).unwrap_or(d);
         let listen = ip("CommandListenIPVersion", ip("CommandIPVersion", IpVersion::Both));
         let command = Command {
-            enabled: c.bool("CommandEnabled", false),
-            port: c.get("CommandPort").and_then(parse_port).unwrap_or(10022),
+            enabled: r.bool("CommandEnabled", false),
+            port: r.get("CommandPort").and_then(parse_port).unwrap_or(10022),
             listen,
-            prefer_ipv4: c.bool("CommandConnectPreferIPv4", c.bool("CommandPreferIPv4", true)),
-            timeout: c.pos("CommandTimeout1", 1, 1, 5),
-            log: y.bool("LogChannelCommands", false) || c.raw("CommandLogLevel").unwrap_or(0) > 0,
-            amplitude_enabled: c.bool("AmplitudeEnabled", false),
-            amplitude_port: c.get("AmplitudePort").and_then(parse_port).unwrap_or(10020),
+            prefer_ipv4: r.bool("CommandConnectPreferIPv4", r.bool("CommandPreferIPv4", true)),
+            timeout: r.pos("CommandTimeout1", 1, 1, 5),
+            log: system.bool("LogChannelCommands", false) || r.raw("CommandLogLevel").unwrap_or(0) > 0,
+            amplitude_enabled: r.bool("AmplitudeEnabled", false),
+            amplitude_port: r.get("AmplitudePort").and_then(parse_port).unwrap_or(10020),
             amplitude_listen: ip("AmplitudeListenIPVersion", listen),
         };
         if command.enabled && command.amplitude_enabled && command.port == command.amplitude_port {
             return Err("Command port and amplitude port are equal in section [Command]".into());
         }
+        Ok(command)
+    }
+}
 
-        let write_dir = y.get("WriteDir").map_or_else(|| cwd.clone(), |d| tidy(&base.join(d)));
-        let log = |k: &str, d: bool| y.bool(k, d);
-        let system = System {
-            charset: y.get("CharsetName").and_then(Charset::new),
-            log_file: tidy(&cwd.join(y.get("LogFile").unwrap_or("frnclient.log"))),
+impl System {
+    fn read(r: &R, cwd: &Path, write_dir: PathBuf) -> Self {
+        let log = |k: &str, d: bool| r.bool(k, d);
+        System {
+            charset: r.get("CharsetName").and_then(Charset::new),
+            log_file: tidy(&cwd.join(r.get("LogFile").unwrap_or("frnclient.log"))),
             pid_file: {
-                let p = y.get("PidFile").unwrap_or("frnclient.pid");
+                let p = r.get("PidFile").unwrap_or("frnclient.pid");
                 if p.contains('/') { tidy(&cwd.join(p)) } else { Path::new("/var/run").join(p) }
             },
-            backup_file: write_dir.join(y.get("BackupServersFileName").unwrap_or("backupserver1.dat")),
-            dynpass_file: write_dir.join(y.get("DynamicPasswordFileName").unwrap_or("dynpass1.dat")),
-            reopen_signal: match y.text("ReopenLogSignal").to_ascii_uppercase().as_str() {
+            backup_file: write_dir.join(r.get("BackupServersFileName").unwrap_or("backupserver1.dat")),
+            dynpass_file: write_dir.join(r.get("DynamicPasswordFileName").unwrap_or("dynpass1.dat")),
+            reopen_signal: match r.text("ReopenLogSignal").to_ascii_uppercase().as_str() {
                 "SIGUSR2" | "USR2" | "U2" | "1" => libc::SIGUSR2,
                 _ => libc::SIGUSR1,
             },
-            log_list: match y.text("LogClientList").to_ascii_uppercase().as_str() {
+            log_list: match r.text("LogClientList").to_ascii_uppercase().as_str() {
                 "NONE" | "OFF" | "NO" | "0" => LogList::None,
                 "FULL" | "2" => LogList::Full,
                 "ID" | "3" => LogList::Id,
                 _ => LogList::Number,
             },
-            delimiter: y.get("LogClientListDelimiter").and_then(parse_char).unwrap_or(';'),
-            rx_delimiter: y.get("LogRxDelimiter").and_then(parse_char).unwrap_or(';'),
+            delimiter: r.get("LogClientListDelimiter").and_then(parse_char).unwrap_or(';'),
+            rx_delimiter: r.get("LogRxDelimiter").and_then(parse_char).unwrap_or(';'),
             convert_files: log("AudioFilesConvert", true),
             log: LogSwitches {
                 keepalive: log("LogKeepalive", false),
@@ -639,127 +695,155 @@ impl Config {
                 listener: log("LogListener", true),
                 reconnect_pause: log("LogReconnectPause", true),
             },
-            write_dir: write_dir.clone(),
-        };
-        let radio = Radio {
-            ptt: w.text("PTT"),
-            cos: w.text("COS"),
-            light: w.text("LIGHT"),
-            statics: w.text("STATIC"),
-            connect: w.text("CONNECT"),
-            ptt_enabled: w.bool("PttEnabled", true),
-            cos_enabled: w.bool("CosEnabled", true),
-            retry_on_reject: w
+            write_dir,
+        }
+    }
+}
+
+impl Radio {
+    fn read(r: &R) -> Self {
+        Radio {
+            ptt: r.text("PTT"),
+            cos: r.text("COS"),
+            light: r.text("LIGHT"),
+            statics: r.text("STATIC"),
+            connect: r.text("CONNECT"),
+            ptt_enabled: r.bool("PttEnabled", true),
+            cos_enabled: r.bool("CosEnabled", true),
+            retry_on_reject: r
                 .bool("ResetCosDetectorOnTxReject", false)
-                .then(|| w.pos("ResetCosDetectorOnTxRejectDelay", 500, 100, 60_000)),
-            ctcss_wake: w.int("CTCSSWakeTime", 0, 0, 1000) as u64,
-            catch_time: w.int("CarrierCatchTime", 0, 0, 60_000) as u64,
-            lost_time: w.int("CarrierLostTime", 0, 0, 60_000) as u64,
-            init_protect: w.int("InitCarrierProtectTime", 0, 0, 60_000) as u64,
-            courtesy_delay: w.int("CourtesyDelay", 0, 0, 2000) as u64,
-            ptt_max: w.int("PttMaxTime", 600, 10, 3600) as u64,
-            settling: w.int("SquelchSettlingTime", 1, 1, 10_000) as u64,
-            dtmf_commands: w.text("DtmfCommands"),
-            dtmf_timeout: w.pos("DtmfTimeout", 15, 1, 60),
-            dtmf_reconnect: w.int("DtmfCommandReconnectInterval", 2000, 500, 300_000) as u64,
-            rx_carrier_detection: w.bool("RxCarrierDetection", false),
-            no_sound_ids: w.path("IdNoSoundListFileName"),
-        };
-        let gsm_pass = u.bool("GsmPassMode", false);
+                .then(|| r.pos("ResetCosDetectorOnTxRejectDelay", 500, 100, 60_000)),
+            ctcss_wake: r.int("CTCSSWakeTime", 0, 0, 1000) as u64,
+            catch_time: r.int("CarrierCatchTime", 0, 0, 60_000) as u64,
+            lost_time: r.int("CarrierLostTime", 0, 0, 60_000) as u64,
+            init_protect: r.int("InitCarrierProtectTime", 0, 0, 60_000) as u64,
+            courtesy_delay: r.int("CourtesyDelay", 0, 0, 2000) as u64,
+            ptt_max: r.int("PttMaxTime", 600, 10, 3600) as u64,
+            settling: r.int("SquelchSettlingTime", 1, 1, 10_000) as u64,
+            dtmf_commands: r.text("DtmfCommands"),
+            dtmf_timeout: r.pos("DtmfTimeout", 15, 1, 60),
+            dtmf_reconnect: r.int("DtmfCommandReconnectInterval", 2000, 500, 300_000) as u64,
+            rx_carrier_detection: r.bool("RxCarrierDetection", false),
+            no_sound_ids: r.path("IdNoSoundListFileName"),
+        }
+    }
+}
+
+impl Audio {
+    fn read(r: &R) -> Self {
+        let gsm_pass = r.bool("GsmPassMode", false);
         let stream = |d: &str| {
             let k = |s: &str| format!("{d}{s}");
             let or = |v: i64, d: i64| if v < 0 { d } else { v };
             Stream {
-                device: u.text(&k("Device")),
-                rate: if gsm_pass { 8000 } else { u.pos(&k("SampleRate"), 44_100, 4000, 192_000) as u32 },
-                quality: choice(&u.text(&k("Quality")), &["NONE", "LOW", "MEDIUM", "HIGH", "SUPER"]).unwrap_or(4) as u8,
-                factor: u.pos(&k("Factor"), 2, 1, 5) as usize,
-                gain: if gsm_pass && d == "Out" { 1.0 } else { u.float(&k("GainK"), if d == "In" { 0.01 } else { 0.001 }) },
+                device: r.text(&k("Device")),
+                rate: if gsm_pass { 8000 } else { r.pos(&k("SampleRate"), 44_100, 4000, 192_000) as u32 },
+                quality: choice(&r.text(&k("Quality")), &["NONE", "LOW", "MEDIUM", "HIGH", "SUPER"]).unwrap_or(4) as u8,
+                factor: r.pos(&k("Factor"), 2, 1, 5) as usize,
+                gain: if gsm_pass && d == "Out" { 1.0 } else { r.float(&k("GainK"), if d == "In" { 0.01 } else { 0.001 }) },
                 agc: Agc {
-                    enabled: !gsm_pass && u.bool(&k("AgcEnabled"), false),
-                    level: or(u.raw(&k("AgcLevel")).unwrap_or(-1), 90).clamp(50, 95),
-                    max_gain: or(u.raw(&k("AgcMaxGain")).unwrap_or(-1), 0).clamp(0, 60),
-                    mode: or(u.raw(&k("AgcMode")).unwrap_or(-1), 2),
-                    time_const: or(u.raw(&k("AgcTimeConst")).unwrap_or(-1), 50).clamp(5, 500),
-                    threshold: u.raw(&k("AgcThreshold")).filter(|v| *v > 0).unwrap_or(72).clamp(20, 72),
+                    enabled: !gsm_pass && r.bool(&k("AgcEnabled"), false),
+                    level: or(r.raw(&k("AgcLevel")).unwrap_or(-1), 90).clamp(50, 95),
+                    max_gain: or(r.raw(&k("AgcMaxGain")).unwrap_or(-1), 0).clamp(0, 60),
+                    mode: or(r.raw(&k("AgcMode")).unwrap_or(-1), 2),
+                    time_const: or(r.raw(&k("AgcTimeConst")).unwrap_or(-1), 50).clamp(5, 500),
+                    threshold: r.raw(&k("AgcThreshold")).filter(|v| *v > 0).unwrap_or(72).clamp(20, 72),
                 },
                 hpf: Hpf {
-                    enabled: !gsm_pass && u.bool(&k("HpfEnabled"), false),
-                    order: u.int(&k("HpfOrder"), 40, 5, 40) as usize,
-                    freq: u.int(&k("HpfFreq"), 300, 300, 500) as f64,
-                    gain: f64::from(u.float(&k("HpfGainK"), 0.01)),
+                    enabled: !gsm_pass && r.bool(&k("HpfEnabled"), false),
+                    order: r.int(&k("HpfOrder"), 40, 5, 40) as usize,
+                    freq: r.int(&k("HpfFreq"), 300, 300, 500) as f64,
+                    gain: f64::from(r.float(&k("HpfGainK"), 0.01)),
                 },
-                latency_ms: u.int(&k("DeviceLatency"), 0, -1, 2000),
+                latency_ms: r.int(&k("DeviceLatency"), 0, -1, 2000),
             }
         };
-        let audio = Audio {
+        Audio {
             input: stream("In"),
             output: stream("Out"),
-            max_time: u.int("InMaxTime", 0, 0, 3000) as u64,
-            precaptured: u.int("InPreCapturedTime", 0, 0, 1000) as u64,
-            after_approval: u.bool("InCaptureAfterApproval", false),
-            dtmf_enabled: !gsm_pass && u.bool("InDtmfEnabled", false),
-            dtmf_silence: u.int("InDtmfSilenceThreshold", 800, 0, 32_767) as f32,
-            dtmf_quality: u.int("InDtmfQualityThreshold", 25, 5, 100) as f32 / 10.0,
-            dtmf_factor: u.int("InDtmfFactor", 1, 1, 20) as u32,
-            buffer_limit: u.pos("OutBufferLimitTime", 1200, 400, 3000),
-            out_delay: u.int("OutDelayConst", 0, -1000, 1000),
-            dead_script: u.path("AudioDeadScript"),
-            dead_timeout: u.int("AudioDeadTimeout", 5, 2, 10) as u64,
-            dead_interval: u.int("AudioDeadInterval", 25, 10, 600) as u64,
-            not_found_script: u.path("AudioNotFoundScript"),
-            not_found_guard: u.pos("AudioNotFoundGuardTime", 5000, 1000, 60_000),
+            max_time: r.int("InMaxTime", 0, 0, 3000) as u64,
+            precaptured: r.int("InPreCapturedTime", 0, 0, 1000) as u64,
+            after_approval: r.bool("InCaptureAfterApproval", false),
+            dtmf_enabled: !gsm_pass && r.bool("InDtmfEnabled", false),
+            dtmf_silence: r.int("InDtmfSilenceThreshold", 800, 0, 32_767) as f32,
+            dtmf_quality: r.int("InDtmfQualityThreshold", 25, 5, 100) as f32 / 10.0,
+            dtmf_factor: r.int("InDtmfFactor", 1, 1, 20) as u32,
+            buffer_limit: r.pos("OutBufferLimitTime", 1200, 400, 3000),
+            out_delay: r.int("OutDelayConst", 0, -1000, 1000),
+            dead_script: r.path("AudioDeadScript"),
+            dead_timeout: r.int("AudioDeadTimeout", 5, 2, 10) as u64,
+            dead_interval: r.int("AudioDeadInterval", 25, 10, 600) as u64,
+            not_found_script: r.path("AudioNotFoundScript"),
+            not_found_guard: r.pos("AudioNotFoundGuardTime", 5000, 1000, 60_000),
             gsm_pass,
-        };
-        let sounds_dir = n.dir("SoundsDir", "sounds");
-        let sounds = Sounds {
-            list: SOUNDS.map(|(k, on)| (n.text(&format!("Sound{k}")), n.bool(&format!("Enable{k}"), on))),
-            connect_cfg: n
+        }
+    }
+}
+
+impl Sounds {
+    fn read(r: &R, write_dir: &Path) -> Self {
+        let dir = r.dir("SoundsDir", "sounds");
+        Sounds {
+            list: SOUNDS.map(|(k, on)| (r.text(&format!("Sound{k}")), r.bool(&format!("Enable{k}"), on))),
+            connect_cfg: r
                 .bool("ConnectSoundCfgEnabled", false)
-                .then(|| n.dir("ConnectSoundCfgFileName", "connsounds.cfg")),
-            connect_supremacy: n.bool("ConnectSoundSupremacy", true),
-            connect_ext: n.ext("ConnectSound", &sounds_dir, &write_dir),
-            roger_cfg: n
+                .then(|| r.dir("ConnectSoundCfgFileName", "connsounds.cfg")),
+            connect_supremacy: r.bool("ConnectSoundSupremacy", true),
+            connect_ext: r.ext("ConnectSound", &dir, write_dir),
+            roger_cfg: r
                 .bool("RogerSoundCfgEnabled", false)
-                .then(|| n.dir("RogerSoundCfgFileName", "rogersounds.cfg")),
-            gain: n.float("ReaderGainK", 0.01),
-            dir: sounds_dir,
-        };
-        let dir = h.dir("Dir", "hours");
-        let hours = Hours {
-            enabled: h.bool("Enabled", false),
-            correction: h.int("Correction", 0, -86_400, 86_400),
-            interval: h.pos("Interval", 60, 2, 1440) as i64,
-            guard: h.pos("GuardTime", 120, 60, 300) as i64,
-            debug: h.bool("Debug", false),
-            range: h.get("TimeRange").and_then(time_range),
-            ext: h.ext("", &dir, &write_dir),
+                .then(|| r.dir("RogerSoundCfgFileName", "rogersounds.cfg")),
+            gain: r.float("ReaderGainK", 0.01),
             dir,
-        };
-        let dir = f.dir("Dir", "informer");
-        let informer = Informer {
-            enabled: f.bool("Enabled", false),
-            interval: f.secs("Interval", 900, 20, 7200),
-            random: choice(&f.text("Mode"), &["SEQUENCE", "RANDOM"]) == Some(1),
-            silence: f.bool("SilenceEnabled", false).then(|| f.secs("SilenceInterval", 300, 20, 7200)),
-            silence_time: f.pos("SilenceTime", 2000, 100, 5000),
-            range: f.get("TimeRange").and_then(time_range),
-            ext: f.ext("", &dir, &write_dir),
+        }
+    }
+}
+
+impl Hours {
+    fn read(r: &R, write_dir: &Path) -> Self {
+        let dir = r.dir("Dir", "hours");
+        Hours {
+            enabled: r.bool("Enabled", false),
+            correction: r.int("Correction", 0, -86_400, 86_400),
+            interval: r.pos("Interval", 60, 2, 1440) as i64,
+            guard: r.pos("GuardTime", 120, 60, 300) as i64,
+            debug: r.bool("Debug", false),
+            range: r.get("TimeRange").and_then(time_range),
+            ext: r.ext("", &dir, write_dir),
             dir,
-        };
-        let direction = choice(&e.text("Direction"), &["BOTH", "SERVER", "RADIO"]).unwrap_or(0);
-        let recorder = Recorder {
-            enabled: e.bool("Enabled", false),
-            dir: e.dir("Dir", "recorder"),
+        }
+    }
+}
+
+impl Informer {
+    fn read(r: &R, write_dir: &Path) -> Self {
+        let dir = r.dir("Dir", "informer");
+        Informer {
+            enabled: r.bool("Enabled", false),
+            interval: r.secs("Interval", 900, 20, 7200),
+            random: choice(&r.text("Mode"), &["SEQUENCE", "RANDOM"]) == Some(1),
+            silence: r.bool("SilenceEnabled", false).then(|| r.secs("SilenceInterval", 300, 20, 7200)),
+            silence_time: r.pos("SilenceTime", 2000, 100, 5000),
+            range: r.get("TimeRange").and_then(time_range),
+            ext: r.ext("", &dir, write_dir),
+            dir,
+        }
+    }
+}
+
+impl Recorder {
+    fn read(r: &R) -> Self {
+        let direction = choice(&r.text("Direction"), &["BOTH", "SERVER", "RADIO"]).unwrap_or(0);
+        Recorder {
+            enabled: r.bool("Enabled", false),
+            dir: r.dir("Dir", "recorder"),
             from_server: direction != 2,
             from_radio: direction != 1,
-            long_names: choice(&e.text("FileNameFormat"), &["LONG", "SHORT"]) != Some(1),
-            subdir: subdir_format(&e.text("SubdirMode")),
-            script: e.path("Script"),
-            max_time: e.pos("MaxRecordTime", 3600, 60, 86_400),
-        };
-        let web = frn_web::WebConfig::from_ini(ini, path.clone(), write_dir.join("web-password.txt"), 8022)?;
-        Ok(Self { web, path, auth, internet, server, manager, message, command, system, radio, audio, sounds, hours, informer, recorder })
+            long_names: choice(&r.text("FileNameFormat"), &["LONG", "SHORT"]) != Some(1),
+            subdir: subdir_format(&r.text("SubdirMode")),
+            script: r.path("Script"),
+            max_time: r.pos("MaxRecordTime", 3600, 60, 86_400),
+        }
     }
 }
 

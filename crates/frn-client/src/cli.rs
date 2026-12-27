@@ -10,7 +10,7 @@ use crate::{
     radio::{self, Wire},
 };
 use frn_common::{
-    chan::{self, ChanError},
+    chan,
     ini::Ini,
     process,
     value::{parse_char, parse_time},
@@ -202,6 +202,20 @@ fn fail(code: i32, e: impl std::fmt::Display) -> Outcome {
     Outcome::Exit(code)
 }
 
+/// The file may be named after the parameters or with a flag; by default it
+/// lies next to the program.
+fn config_path(last: Option<&String>, flag: Option<&String>) -> Result<PathBuf, Usage> {
+    let path = match (last, flag) {
+        (Some(_), Some(_)) => return Err(Usage("Ambiguous config file name".into())),
+        (Some(c), None) | (None, Some(c)) => PathBuf::from(c),
+        (None, None) => {
+            let dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_owned()));
+            dir.unwrap_or_default().join(config::DEFAULT_NAME)
+        }
+    };
+    Ok(std::env::current_dir().unwrap_or_default().join(path))
+}
+
 fn dispatch(exe: &str, args: &[String]) -> Result<Outcome, Usage> {
     let (o, pos) = parse(args)?;
     let name = match pos.first() {
@@ -229,15 +243,7 @@ fn dispatch(exe: &str, args: &[String]) -> Result<Outcome, Usage> {
             *v = parse_time(v).filter(|t| *t > 0).ok_or(Usage("Invalid time".into()))?.to_string();
         }
     }
-    let path = match (rest.get(n), &o.config) {
-        (Some(_), Some(_)) => return Err(Usage("Ambiguous config file name".into())),
-        (Some(c), None) | (None, Some(c)) => PathBuf::from(c),
-        _ => {
-            let dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_owned()));
-            dir.unwrap_or_default().join(config::DEFAULT_NAME)
-        }
-    };
-    let path = std::env::current_dir().unwrap_or_default().join(path);
+    let path = config_path(rest.get(n), o.config.as_ref())?;
 
     // Commands that need no configuration.
     match cmd {
@@ -327,11 +333,14 @@ fn edit(cmd: &str, a: &[String], path: &Path) -> Option<Outcome> {
 
 fn offline(cmd: &str, a: &[String], cfg: &Config, width: usize) -> Option<Outcome> {
     let s = &cfg.system;
-    let signal = |sig: i32| match process::read_pid(&s.pid_file) {
-        Ok(pid) if !process::running(&s.pid_file, pid) => Ok((pid, 1)),
-        // SAFETY: sends a signal to the process that holds our PID file.
-        Ok(pid) => Ok((pid, unsafe { libc::kill(pid, sig) })),
-        Err(e) => Err(fail(5, e)),
+    // Without a running client there is nobody to tell, which is no error.
+    let signal = |sig: i32| -> Result<i32, Outcome> {
+        let pid = process::read_pid(&s.pid_file).map_err(|e| fail(5, e))?;
+        if process::running(&s.pid_file, pid) {
+            // SAFETY: sends a signal to the process that holds our PID file.
+            unsafe { libc::kill(pid, sig) };
+        }
+        Ok(pid)
     };
     let show = |p: &Path| {
         println!("{}", p.display());
@@ -364,7 +373,7 @@ fn offline(cmd: &str, a: &[String], cfg: &Config, width: usize) -> Option<Outcom
         "reopenlog" => signal(s.reopen_signal).map_or_else(|e| e, |_| Outcome::Exit(0)),
         "stop" => match signal(libc::SIGTERM) {
             Err(e) => e,
-            Ok((pid, _)) => {
+            Ok(pid) => {
                 let until = Instant::now() + Duration::from_secs(5);
                 while process::alive(pid) && s.pid_file.exists() && Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(30));
@@ -487,8 +496,7 @@ fn levels(cmd: &str, cfg: &Config, width: usize) -> Outcome {
 }
 
 fn check_input(spec: &str, cfg: &Config) -> Outcome {
-    let base = cfg.path.parent().unwrap_or(Path::new("/"));
-    let mut w = match Wire::parse(spec, "COS", false, base) {
+    let mut w = match Wire::parse(spec, "COS", false, cfg.base_dir()) {
         Ok(w) => w,
         Err(e) => return fail(2, e),
     };
@@ -626,14 +634,7 @@ fn online(cmd: &str, a: &[String], cfg: &Config, deli: char) -> Outcome {
             }
             Outcome::Exit(0)
         }
-        Err(e) => {
-            let code = e.exit_code();
-            match e {
-                ChanError::Refused { .. } | ChanError::NoAnswer | ChanError::TimedOut | ChanError::Io(_) => {
-                    fail(code, format!("{what}: {e}"))
-                }
-            }
-        }
+        Err(e) => fail(e.exit_code(), format!("{what}: {e}")),
     }
 }
 

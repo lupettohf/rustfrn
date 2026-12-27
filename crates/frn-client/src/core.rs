@@ -58,7 +58,7 @@ pub struct Wires {
 
 impl Wires {
     pub fn open(c: &Config) -> Result<Self, String> {
-        let base = c.path.parent().unwrap_or(Path::new("/"));
+        let base = c.base_dir();
         let one = |spec: &str, role: &str, out: bool| -> Result<Option<Wire>, String> {
             if spec.is_empty() {
                 return Ok(None);
@@ -156,10 +156,9 @@ fn start_audio(cfg: &Config, wires: &Wires, tx: &SyncSender<Event>, gen: u64) ->
 }
 
 fn matcher(cfg: &Config) -> Matcher {
-    let base = cfg.path.parent().unwrap_or(Path::new("/"));
     let a = &cfg.audio;
     let decoder = dtmf::Decoder::new(a.dtmf_silence, a.dtmf_quality, a.dtmf_factor);
-    Matcher::new(decoder, dtmf::parse_commands(&cfg.radio.dtmf_commands, base), cfg.radio.dtmf_timeout)
+    Matcher::new(decoder, dtmf::parse_commands(&cfg.radio.dtmf_commands, cfg.base_dir()), cfg.radio.dtmf_timeout)
 }
 
 impl Core {
@@ -171,7 +170,7 @@ impl Core {
         let listeners = Listeners::start(&cfg, &tx, &log, &amplitude);
         let mut c = Self {
             net: Net::new(&cfg),
-            voice: Voice::new(&cfg),
+            voice: Voice::new(),
             ptt_enabled: cfg.radio.ptt_enabled,
             cos_enabled: cfg.radio.cos_enabled,
             dtmf: matcher(&cfg),
@@ -383,6 +382,14 @@ impl Core {
         }
     }
 
+    /// Switching off also ends a transmission that is under way.
+    pub fn enable_ptt(&mut self, on: bool) {
+        self.ptt_enabled = on;
+        if !on {
+            self.set_wires(|w| w.ptt_on = false);
+        }
+    }
+
     pub fn exec(&self, script: &Path, args: &[String]) {
         files::exec(&self.log, self.cfg.system.log.exec, script, args, || ());
     }
@@ -565,7 +572,7 @@ impl Core {
         Ok(())
     }
 
-    /// Everything about one person as in the client list of the log.
+    /// Logs a new client list, in as much detail as configured.
     pub fn log_clients(&self, list: &[Person]) {
         let s = &self.cfg.system;
         if s.log_list == LogList::None {

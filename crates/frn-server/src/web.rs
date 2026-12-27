@@ -9,7 +9,7 @@ use crate::{
     sysman::ToManager,
 };
 use frn_common::{fsutil::write_atomic, id::make_id, ini::Ini};
-use frn_web::{file_lock, json, settings::Table, App, Route, Value};
+use frn_web::{file_lock, json, route, settings::Table, App, Route, Value};
 use std::{collections::VecDeque, sync::OnceLock};
 use tokio::sync::{mpsc, oneshot};
 
@@ -41,17 +41,6 @@ fn server_table() -> &'static Table {
 fn room_table() -> &'static Table {
     static T: OnceLock<Table> = OnceLock::new();
     T.get_or_init(|| Table::parse(include_str!("room_settings.txt")))
-}
-
-const fn route(
-    method: &'static str,
-    path: &'static str,
-    scope: &'static str,
-    call: &'static str,
-    fixed: &'static str,
-    about: &'static str,
-) -> Route {
-    Route { method, path, scope, call, fixed, about }
 }
 
 const ON_: &str = r#"{"on":true}"#;
@@ -160,8 +149,6 @@ fn secs(a: &Value) -> Result<Option<i64>, String> {
 
 impl Hub {
     fn web_call(&mut self, method: &str, a: &Value) -> Answer {
-        let by = self.owner_actor();
-        let done = Ok(json!({}));
         match method {
             "status" => Ok(self.web_status()),
             "clients" => self.web_clients(a),
@@ -206,68 +193,72 @@ impl Hub {
                 } else {
                     m.auth_enabled = a["on"].as_bool().ok_or("on is missing")?;
                 }
-                done
+                Ok(json!({}))
             }
-            _ => {
-                let i = self.web_room(a)?;
-                let room = self.rooms[i].cfg.name.clone();
-                let on = || a["on"].as_bool().ok_or("on is missing");
-                match method {
-                    "room" => return Ok(self.web_room_page(i)),
-                    "chat" => return Ok(json!({ "messages": self.chat.of(&room) })),
-                    "say" => self.owner_message(i, text(a, "text")?),
-                    "mute" => self.set_mute(&room, &client_id(a)?, on()?, secs(a)?, &by),
-                    "block" => {
-                        let id = client_id(a)?;
-                        self.set_block(&room, &id, on()?, secs(a)?, &by);
-                        if on()? && !self.is_blocked(&room, &id) {
-                            return Err("Owners cannot be blocked.".into());
-                        }
-                    }
-                    "admin" => self.set_admin(&room, &client_id(a)?, on()?, &by),
-                    "right" | "mark" => {
-                        let mail = text(a, "email")?;
-                        if !frn_common::value::is_valid_email(mail) {
-                            return Err("This is not an e-mail address.".into());
-                        }
-                        if method == "right" {
-                            self.set_right(&room, mail, on()?, &by);
-                        } else {
-                            self.mark_right(&room, mail, on()?, &by);
-                        }
-                    }
-                    "notice" => self.set_notice(&room, a["text"].as_str().ok_or("text is missing")?, &by),
-                    "limits" => {
-                        if let Some(on) = a["connect"].as_bool() {
-                            self.set_conn_only(i, on, &by);
-                        }
-                        if let Some(on) = a["talk"].as_bool() {
-                            self.set_talk_only(i, on, &by);
-                        }
-                    }
-                    "move" => {
-                        let to = self.find_room(text(a, "to")?).ok_or("There is no such room.")?;
-                        let time = secs(a)?.map(i64::unsigned_abs);
-                        let cid = self.web_client(i, a)?;
-                        self.move_client(cid, to, time).map_err(|e| match e {
-                            "NOCLIENT" => "The client is no longer there.".to_owned(),
-                            e => format!("The client cannot be moved: {e}"),
-                        })?;
-                    }
-                    "kick" => {
-                        let cid = self.web_client(i, a)?;
-                        self.drop_client(cid, crate::cause::Cause::ByServerOwner, "");
-                    }
-                    "room_mode" => {
-                        let m = crate::config::ManagerMode::parse(text(a, "mode")?).ok_or("Unknown mode")?;
-                        self.set_room_mode(i, m);
-                    }
-                    "room_settings" => return self.room_settings(&room),
-                    _ => return Err(format!("Unknown request: {method}")),
-                }
-                done
-            }
+            _ => self.web_room_call(method, a),
         }
+    }
+
+    /// The calls about one room.
+    fn web_room_call(&mut self, method: &str, a: &Value) -> Answer {
+        let by = self.owner_actor();
+        let i = self.web_room(a)?;
+        let room = self.rooms[i].cfg.name.clone();
+        let on = || a["on"].as_bool().ok_or("on is missing");
+        match method {
+            "room" => return Ok(self.web_room_page(i)),
+            "chat" => return Ok(json!({ "messages": self.chat.of(&room) })),
+            "say" => self.owner_message(i, text(a, "text")?),
+            "mute" => self.set_mute(&room, &client_id(a)?, on()?, secs(a)?, &by),
+            "block" => {
+                let id = client_id(a)?;
+                self.set_block(&room, &id, on()?, secs(a)?, &by);
+                if on()? && !self.is_blocked(&room, &id) {
+                    return Err("Owners cannot be blocked.".into());
+                }
+            }
+            "admin" => self.set_admin(&room, &client_id(a)?, on()?, &by),
+            "right" | "mark" => {
+                let mail = text(a, "email")?;
+                if !frn_common::value::is_valid_email(mail) {
+                    return Err("This is not an e-mail address.".into());
+                }
+                if method == "right" {
+                    self.set_right(&room, mail, on()?, &by);
+                } else {
+                    self.mark_right(&room, mail, on()?, &by);
+                }
+            }
+            "notice" => self.set_notice(&room, a["text"].as_str().ok_or("text is missing")?, &by),
+            "limits" => {
+                if let Some(on) = a["connect"].as_bool() {
+                    self.set_conn_only(i, on, &by);
+                }
+                if let Some(on) = a["talk"].as_bool() {
+                    self.set_talk_only(i, on, &by);
+                }
+            }
+            "move" => {
+                let to = self.find_room(text(a, "to")?).ok_or("There is no such room.")?;
+                let time = secs(a)?.map(i64::unsigned_abs);
+                let cid = self.web_client(i, a)?;
+                self.move_client(cid, to, time).map_err(|e| match e {
+                    "NOCLIENT" => "The client is no longer there.".to_owned(),
+                    e => format!("The client cannot be moved: {e}"),
+                })?;
+            }
+            "kick" => {
+                let cid = self.web_client(i, a)?;
+                self.drop_client(cid, crate::cause::Cause::ByServerOwner, "");
+            }
+            "room_mode" => {
+                let m = crate::config::ManagerMode::parse(text(a, "mode")?).ok_or("Unknown mode")?;
+                self.set_room_mode(i, m);
+            }
+            "room_settings" => return self.room_settings(&room),
+            _ => return Err(format!("Unknown request: {method}")),
+        }
+        Ok(json!({}))
     }
 
     fn web_room(&self, a: &Value) -> Result<usize, String> {
@@ -384,10 +375,20 @@ impl Hub {
             return Err(w.trim_start_matches("ERROR: ").into());
         }
         crate::cli::load_rooms(&new)?;
+        let old = std::fs::read(&path).map_err(|e| e.to_string())?;
         ini.save(&path).map_err(|e| format!("{} could not be saved: {e}", path.display()))?;
-        let notes = self.reload()?;
+        let notes = self.reload_or_restore(&path, &old)?;
         self.log.log("Web interface: settings changed");
         Ok(json!({ "notes": notes }))
+    }
+
+    /// Applies a changed file, or puts its old content back.
+    fn reload_or_restore(&mut self, file: &std::path::Path, old: &[u8]) -> Result<Vec<String>, String> {
+        let r = self.reload();
+        if r.is_err() {
+            let _ = write_atomic(file, old);
+        }
+        r
     }
 
     fn room_text(&self) -> Result<String, String> {
@@ -405,8 +406,9 @@ impl Hub {
         let new = edit(&self.room_text()?);
         networks::parse(&new, &self.cfg)?;
         let p = self.cfg.networks_file.clone();
+        let old = std::fs::read(&p).map_err(|e| e.to_string())?;
         write_atomic(&p, new.as_bytes()).map_err(|e| format!("{} could not be saved: {e}", p.display()))?;
-        let notes = self.reload()?;
+        let notes = self.reload_or_restore(&p, &old)?;
         self.log.log("Web interface: rooms changed");
         Ok(json!({ "notes": notes }))
     }

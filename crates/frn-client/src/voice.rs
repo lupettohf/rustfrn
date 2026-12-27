@@ -2,7 +2,6 @@
 //! everything that is played to the radio.
 use crate::{
     audio::{self, Cmd},
-    config::Config,
     core::Core,
     dsp::{peak, to_i16, Block, Chain, BLOCK, SILENT},
     dtmf,
@@ -133,7 +132,7 @@ pub struct Voice {
 }
 
 impl Voice {
-    pub fn new(_: &Config) -> Self {
+    pub fn new() -> Self {
         let now = Instant::now();
         Self {
             carrier: Carrier::new(now),
@@ -314,9 +313,7 @@ impl Core {
         self.dtmf.clear();
         let mut chain = Chain::new(&self.cfg.audio.input);
         let mut queue = VecDeque::new();
-        if self.cfg.sounds.list[Sound::ServerBot as usize].1 {
-            queue.extend(self.clip(Sound::ServerBot, None).into_iter().flat_map(|c| c.blocks).take(125));
-        }
+        queue.extend(self.clip(Sound::ServerBot, None).into_iter().flat_map(|c| c.blocks).take(125));
         if !self.cfg.audio.after_approval {
             queue.extend(self.voice.history.drain(..).map(|mut b| {
                 chain.run(&mut b);
@@ -372,8 +369,7 @@ impl Core {
         }
         self.voice.retry_at = None;
         if self.voice.tx.is_some() {
-            let eot = &self.cfg.sounds.list[Sound::ServerEot as usize];
-            let eot = if eot.1 { self.clip(Sound::ServerEot, None) } else { None };
+            let eot = self.clip(Sound::ServerEot, None);
             if let Some(t) = &mut self.voice.tx {
                 t.ending = true;
                 t.queue.extend(eot.into_iter().flat_map(|c| c.blocks).take(125));
@@ -826,7 +822,10 @@ impl Core {
     // ---- DTMF
 
     fn decode_dtmf(&mut self, b: &Block, now: Instant) {
-        for key in self.voice_dtmf(b) {
+        if !self.cfg.audio.dtmf_enabled {
+            return;
+        }
+        for key in self.dtmf.decoder.run(b) {
             if self.cfg.system.log.dtmf_tones {
                 self.log.log(&format!("DTMF tone: {key}"));
             }
@@ -843,11 +842,9 @@ impl Core {
                 dtmf::Action::Status => {
                     // Audible answer: connected or not.
                     let s = if self.net.online() { Sound::Connect } else { Sound::NoConnection };
-                    let mut c = (*self.cfg).clone();
-                    c.sounds.list[s as usize].1 = true;
-                    let clip = sounds::clip(&c, s, None, |e| self.log.error(&e));
+                    let clip = sounds::forced_clip(&self.cfg, s, None, |e| self.log.error(&e));
                     if self.voice.jobs.len() < MAX_JOBS {
-                        self.voice.jobs.extend(clip);
+                        self.voice.jobs.push_back(clip);
                     }
                 }
                 a if a.deferred() => {
@@ -859,10 +856,6 @@ impl Core {
                 _ => {}
             }
         }
-    }
-
-    fn voice_dtmf(&mut self, b: &Block) -> Vec<char> {
-        if self.cfg.audio.dtmf_enabled { self.dtmf.decoder.run(b) } else { Vec::new() }
     }
 
     fn run_deferred(&mut self, cmd: &dtmf::Command) {

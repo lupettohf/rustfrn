@@ -138,10 +138,14 @@ impl Auth {
     fn failed(&self, ip: IpAddr) {
         let now = Instant::now();
         let mut f = lock(&self.failures);
-        if f.len() >= MAX_TRACKED {
+        if f.len() >= MAX_TRACKED && !f.contains_key(&ip) {
             f.retain(|_, e| e.until + Duration::from_secs(3600) > now);
+            // The least suspicious one makes room, so that nobody can end
+            // their own waiting time by using many addresses.
             if f.len() >= MAX_TRACKED {
-                f.clear();
+                if let Some(old) = f.iter().min_by_key(|(_, e)| (e.count, e.until)).map(|(ip, _)| *ip) {
+                    f.remove(&old);
+                }
             }
         }
         let e = f.entry(ip).or_insert(Failures { count: 0, until: now });
@@ -151,7 +155,7 @@ impl Auth {
     }
 
     fn open_session(&self) -> Result<String, String> {
-        let token: String = random::<32>()?.iter().map(|b| format!("{b:02x}")).collect();
+        let token = crate::hex(&random::<32>()?);
         let now = Instant::now();
         let mut s = lock(&self.sessions);
         if s.len() >= MAX_SESSIONS {

@@ -192,46 +192,55 @@ impl Core {
         }
     }
 
-    fn command(&mut self, code: u8, mut a: Args) -> Option<Reply> {
-        let show = |c: &Self, t: &str| {
-            if c.cfg.system.log.channel_commands || c.cfg.command.log {
-                c.log.log(&format!("Got channel command: {t}"));
-            }
-        };
+    fn command(&mut self, code: u8, a: Args) -> Option<Reply> {
+        match code {
+            b'R' | b'X' | b'M' | b'B' | b'z' | b'W' | b'g' | b'h' | b'a' | b'e' => self.local_command(code, a),
+            b'n' | b'f' | b'C' | b'T' | b'U' | b'D'..=b'L' | b'S' => self.room_command(code, a),
+            _ => None,
+        }
+    }
+
+    fn log_command(&self, text: &str) {
+        if self.cfg.system.log.channel_commands || self.cfg.command.log {
+            self.log.log(&format!("Got channel command: {text}"));
+        }
+    }
+
+    /// Commands that work without a connection.
+    fn local_command(&mut self, code: u8, mut a: Args) -> Option<Reply> {
         let onoff = |b: bool| if b { "Enabled" } else { "Disabled" };
-        // Commands that work without a connection.
         match code {
             b'R' => {
                 let s = self.started.elapsed().as_secs() as i64;
-                return Some(one(format!("Client uptime: {} / {s} seconds", format_time(s))));
+                Some(one(format!("Client uptime: {} / {s} seconds", format_time(s))))
             }
-            b'X' => return Some(one(Self::pid())),
+            b'X' => Some(one(Self::pid())),
             b'M' => {
                 self.reopen_log();
-                return Some(Reply::Ok);
+                Some(Reply::Ok)
             }
             b'B' => {
                 self.exit = Some(("STOP COMMAND".into(), 7));
-                return Some(Reply::Ok);
+                Some(Reply::Ok)
             }
             b'z' => {
-                show(self, "Reload");
-                return Some(match self.reload() {
+                self.log_command("Reload");
+                Some(match self.reload() {
                     Ok(()) => Reply::Ok,
                     Err(e) => {
                         self.log.error(&format!("Reload: {e}"));
                         Reply::Error("WRONGTEXT")
                     }
-                });
+                })
             }
             b'W' => {
                 let t = crate::lists::clean(a.str()?);
                 self.log.log(&t);
-                return Some(Reply::Ok);
+                Some(Reply::Ok)
             }
             b'g' => {
                 let l = self.net.networks.iter().map(|n| n.clone().into_bytes()).collect();
-                return Some(Reply::Lines(l));
+                Some(Reply::Lines(l))
             }
             b'h' => {
                 match a.0 {
@@ -240,7 +249,7 @@ impl Core {
                     b"02" => return Some(one(format!("Work: {}", if self.net.work { "Started" } else { "Stopped" }))),
                     _ => return None,
                 }
-                return Some(Reply::Ok);
+                Some(Reply::Ok)
             }
             b'a' => {
                 self.voice.ctrl = match a.0 {
@@ -248,14 +257,14 @@ impl Core {
                     b"01" => true,
                     _ => return None,
                 };
-                show(self, if self.voice.ctrl { "CarrierOn" } else { "CarrierOff" });
-                return Some(Reply::Ok);
+                self.log_command(if self.voice.ctrl { "CarrierOn" } else { "CarrierOff" });
+                Some(Reply::Ok)
             }
             b'e' => {
                 let n = u8::from_str_radix(std::str::from_utf8(a.0).ok()?, 16).ok()?;
                 let (ptt, cos) = (n & 1 != 0, n & 2 != 0);
                 match n & !3 {
-                    _ if n & 3 == 0 => return None,
+                    _ if n & 3 == 0 => None,
                     0 => {
                         let mut l = Vec::new();
                         if cos {
@@ -264,28 +273,26 @@ impl Core {
                         if ptt {
                             l.push(format!("PTT: {}", onoff(self.ptt_enabled)).into_bytes());
                         }
-                        return Some(Reply::Lines(l));
+                        Some(Reply::Lines(l))
                     }
                     m @ (0x40 | 0x80) => {
                         if ptt {
-                            self.ptt_enabled = m == 0x40;
-                            if !self.ptt_enabled {
-                                self.set_wires(|w| w.ptt_on = false);
-                            }
+                            self.enable_ptt(m == 0x40);
                         }
                         if cos {
                             self.cos_enabled = m == 0x40;
                         }
-                        return Some(Reply::Ok);
+                        Some(Reply::Ok)
                     }
-                    _ => return None,
+                    _ => None,
                 }
             }
-            _ => {}
+            _ => None,
         }
-        if !b"nfCTUDEFGHIJKLS".contains(&code) {
-            return None;
-        }
+    }
+
+    /// Commands that need the server, most of them to pass something on.
+    fn room_command(&mut self, code: u8, mut a: Args) -> Option<Reply> {
         if !self.net.online() {
             return Some(Reply::Error("NOTCONNECTED"));
         }
@@ -296,7 +303,7 @@ impl Core {
         let line = match code {
             b'n' => return Some(one(self.voice.buffered_ms().to_string())),
             b'f' => return Some(one(self.net.info.network.clone())),
-            b'C' if self.net.list_mode() == flag::NOLIST || self.net.list_mode() == 2 => return Some(Reply::Error("NOLIST")),
+            b'C' if !self.net.has_client_list() => return Some(Reply::Error("NOLIST")),
             b'C' => return Some(Reply::Lines(self.net.clients.iter().map(encode_v1).collect())),
             b'T' => {
                 self.disconnect(true);
@@ -322,7 +329,7 @@ impl Core {
                 if !admin {
                     return Some(Reply::Error("NOTADMIN"));
                 }
-                show(self, &format!("{}{}, clientid={who}", if on { "" } else { "Un" }, if code == b'D' { "Mute" } else { "Block" }));
+                self.log_command(&format!("{}{}, clientid={who}", if on { "" } else { "Un" }, if code == b'D' { "Mute" } else { "Block" }));
                 let (set, clear) = if code == b'D' { ("MC", "UM") } else { ("BC", "UC") };
                 let ti = if secs > 0 && self.net.has(flag::TEMP_MUTE) { format!("<TI>{secs}</TI>") } else { String::new() };
                 match on {
@@ -374,7 +381,8 @@ impl Core {
                 let (conn, talk) = self.net.modes;
                 let v = a.byte()?;
                 if v == b'?' {
-                    return Some(one(if if code == b'K' { conn } else { talk } { "1" } else { "0" }));
+                    let on = if code == b'K' { conn } else { talk };
+                    return Some(one(if on { "1" } else { "0" }));
                 }
                 let v = if v == b'1' { 1 } else { 0 };
                 format!("{}:{v}", if code == b'K' { "ENA" } else { "TXR" }).into_bytes()
@@ -401,7 +409,7 @@ impl Core {
             }
             _ => return None,
         };
-        show(self, String::from_utf8_lossy(&line).as_ref());
+        self.log_command(String::from_utf8_lossy(&line).as_ref());
         self.send([line, b"\r\n".to_vec()].concat());
         Some(Reply::Ok)
     }

@@ -33,6 +33,18 @@ pub struct Route {
     pub about: &'static str,
 }
 
+/// Shorthand for the tables of endpoints, one line each.
+pub const fn route(
+    method: &'static str,
+    path: &'static str,
+    scope: &'static str,
+    call: &'static str,
+    fixed: &'static str,
+    about: &'static str,
+) -> Route {
+    Route { method, path, scope, call, fixed, about }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub name: String,
@@ -63,7 +75,7 @@ fn scopes(text: &str) -> Result<Vec<String>, String> {
 }
 
 fn digest(token: &str) -> String {
-    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    crate::hex(&Sha256::digest(token.as_bytes()))
 }
 
 fn valid_name(n: &str) -> bool {
@@ -155,7 +167,7 @@ pub fn change(path: &Path, args: &Value) -> Result<(ApiConfig, Option<String>), 
         }
         let mut b = [0; 32];
         getrandom::fill(&mut b).map_err(|e| e.to_string())?;
-        let t = format!("{TOKEN_PREFIX}{}", b.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let t = format!("{TOKEN_PREFIX}{}", crate::hex(&b));
         ini.set(SECTION, &format!("{TOKEN_KEY}{name}"), &format!("{} {}", digest(&t), s.join(",")))?;
         token = Some(t);
     }
@@ -228,13 +240,14 @@ const BURST: f64 = 30.0;
 pub struct Limiter(Mutex<HashMap<IpAddr, (f64, Instant)>>);
 
 impl Limiter {
-    pub fn allow(&self, ip: IpAddr) -> bool {
+    pub fn allow(&self, mut ip: IpAddr) -> bool {
         let now = Instant::now();
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if m.len() > 10_000 {
             m.retain(|_, (_, t)| now.duration_since(*t).as_secs_f64() < BURST / RATE);
-            if m.len() > 10_000 {
-                return false;
+            // Newcomers in a flood share one allowance; the others keep theirs.
+            if m.len() > 10_000 && !m.contains_key(&ip) {
+                ip = IpAddr::from([0, 0, 0, 0]);
             }
         }
         let (left, last) = m.entry(ip).or_insert((BURST, now));

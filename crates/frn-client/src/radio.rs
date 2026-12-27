@@ -140,9 +140,8 @@ impl Wire {
             "SINUS" if role != "PTT" => return not_allowed(),
             "SINUS" => {
                 let num = |s: &str, d: f32| s.parse::<f32>().ok().filter(|v| *v > 0.0).unwrap_or(d);
-                if get(3).parse::<f32>().is_err() && !get(3).is_empty() {
-                    mode = get(3);
-                } else {
+                // A number in the usual place of the mode moves it one further.
+                if get(3).is_empty() || get(3).parse::<f32>().is_ok() {
                     mode = get(4);
                 }
                 Kind::Sinus { freq: num(dev, 2000.0).clamp(40.0, 3500.0), amp: num(get(2), 1.0).clamp(0.01, 1.0) }

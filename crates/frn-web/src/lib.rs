@@ -5,7 +5,7 @@ mod auth;
 mod http;
 pub mod settings;
 
-pub use api::{ApiConfig, Route};
+pub use api::{route, ApiConfig, Route};
 pub use auth::Auth;
 pub use http::{refresh, start, Handle};
 pub use serde_json::{json, Value};
@@ -56,8 +56,9 @@ impl WebConfig {
             None => Ok(d),
             Some(v) => parse_bool(v).ok_or(format!("Parameter [Web].{k}: Yes or No expected: {v}")),
         };
+        let words = |k: &str| get(k).unwrap_or_default().split([' ', ',']).filter(|w| !w.is_empty());
         let mut listen = Vec::new();
-        for w in get("WebListen").unwrap_or_default().split([' ', ',']).filter(|w| !w.is_empty()) {
+        for w in words("WebListen") {
             let a = w.parse().map_err(|_| format!("Parameter [Web].WebListen: address:port expected: {w}"))?;
             listen.push(a);
         }
@@ -68,16 +69,8 @@ impl WebConfig {
             enabled: flag("WebEnabled", true)?,
             listen,
             password_hash: get("WebPasswordHash").map(str::to_owned),
-            hosts: get("WebHosts")
-                .unwrap_or_default()
-                .split([' ', ','])
-                .filter(|w| !w.is_empty())
-                .map(str::to_ascii_lowercase)
-                .collect(),
-            proxies: get("WebTrustedProxies")
-                .unwrap_or_default()
-                .split([' ', ','])
-                .filter(|w| !w.is_empty())
+            hosts: words("WebHosts").map(str::to_ascii_lowercase).collect(),
+            proxies: words("WebTrustedProxies")
                 .map(|w| w.parse().map_err(|_| format!("Parameter [Web].WebTrustedProxies: IP address expected: {w}")))
                 .collect::<Result<_, _>>()?,
             base: match get("WebPath").unwrap_or_default().trim_matches('/') {
@@ -91,6 +84,10 @@ impl WebConfig {
             api: ApiConfig::from_ini(ini)?,
         })
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Hold this while reading, changing and writing the configuration file, so

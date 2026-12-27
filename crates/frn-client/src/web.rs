@@ -7,7 +7,7 @@ use crate::{
     net::flag,
 };
 use frn_common::{chan::put_str, ini::Ini};
-use frn_web::{file_lock, json, settings::Table, App, Route, Value};
+use frn_web::{file_lock, json, route, settings::Table, App, Route, Value};
 use std::{
     collections::VecDeque,
     sync::{mpsc::{sync_channel, SyncSender}, OnceLock},
@@ -36,17 +36,6 @@ impl Chat {
 fn table() -> &'static Table {
     static T: OnceLock<Table> = OnceLock::new();
     T.get_or_init(|| Table::parse(include_str!("settings.txt")))
-}
-
-const fn route(
-    method: &'static str,
-    path: &'static str,
-    scope: &'static str,
-    call: &'static str,
-    fixed: &'static str,
-    about: &'static str,
-) -> Route {
-    Route { method, path, scope, call, fixed, about }
 }
 
 const ON: &str = r#"{"on":true}"#;
@@ -168,12 +157,7 @@ impl Core {
             "work" if on()? => self.start_work(),
             "work" => self.stop_work(),
             "reconnect" => self.channel(b'T', |_| ())?,
-            "ptt" => {
-                self.ptt_enabled = on()?;
-                if !self.ptt_enabled {
-                    self.set_wires(|w| w.ptt_on = false);
-                }
-            }
+            "ptt" => self.enable_ptt(on()?),
             "cos" => self.cos_enabled = on()?,
             "say" => {
                 let (to, t) = (a["to"].as_str().unwrap_or(""), text(a, "text")?);
@@ -305,7 +289,6 @@ impl Core {
         let mut ini = Ini::load(&path).map_err(|e| e.to_string())?;
         table().change(&mut ini, changes, self.cfg.web.allow_unsafe, devices)?;
         let new = Config::from_ini(&ini, &path)?;
-        crate::core::Wires::open(&new)?;
         let old = std::fs::read(&path).map_err(|e| e.to_string())?;
         ini.save(&path).map_err(|e| format!("{} could not be saved: {e}", path.display()))?;
         if let Err(e) = self.apply(new) {

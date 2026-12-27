@@ -2,7 +2,7 @@
 use crate::{
     api::{self, ApiConfig, Limiter},
     auth::{origin, Auth},
-    App, WebConfig,
+    App, Route, WebConfig,
 };
 use axum::{
     body::{Body, Bytes},
@@ -340,6 +340,9 @@ impl Web {
         let secure = if https { "; Secure" } else { "" };
         [(header::SET_COOKIE, format!("{}={token}; Path=/; HttpOnly; SameSite=Strict{secure}{more}", self.cookie))]
     }
+    fn api(&self) -> ApiConfig {
+        self.api.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 fn parse(body: &Bytes) -> Value {
@@ -453,9 +456,28 @@ async fn access(State(w): State<Arc<Web>>, Extension(who): Who, headers: HeaderM
     axum::Json(v).into_response()
 }
 
-impl Web {
-    fn api(&self) -> ApiConfig {
-        self.api.read().unwrap_or_else(|e| e.into_inner()).clone()
+fn bearer_token(h: &HeaderMap) -> Option<&str> {
+    let (kind, token) = h.get(header::AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
+    kind.eq_ignore_ascii_case("bearer").then(|| token.trim())
+}
+
+/// Calls an endpoint, if the token or the public access allows it.
+async fn call_route(w: &Arc<Web>, cfg: &ApiConfig, route: &Route, token: Option<&str>, args: Value) -> Response {
+    match cfg.permits(token, route.scope) {
+        Err(false) => {
+            let mut r = fail(StatusCode::UNAUTHORIZED, "A valid access token is needed.");
+            r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            r
+        }
+        Err(true) => fail(StatusCode::FORBIDDEN, format!("The token does not have the scope {}.", route.scope)),
+        Ok(()) => {
+            let (web, call) = (w.clone(), route.call);
+            match blocking(move || web.app.call(call, &args)).await {
+                Some(Ok(v)) => axum::Json(v).into_response(),
+                Some(Err(e)) => fail(StatusCode::BAD_REQUEST, e),
+                None => fail(StatusCode::INTERNAL_SERVER_ERROR, "Internal error."),
+            }
+        }
     }
 }
 
@@ -481,30 +503,8 @@ async fn rest(State(w): State<Arc<Web>>, Extension(who): Who, parts: Parts, body
             Err(true) => fail(StatusCode::METHOD_NOT_ALLOWED, "This method is not possible here."),
             Err(false) => fail(StatusCode::NOT_FOUND, "There is no such endpoint. GET /api/v1 lists them."),
             Ok((route, args)) => {
-                let token = parts
-                    .headers
-                    .get(header::AUTHORIZATION)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.split_once(' '))
-                    .filter(|(k, _)| k.eq_ignore_ascii_case("bearer"))
-                    .map(|(_, t)| t.trim());
                 open = cfg.public.iter().any(|s| s == route.scope);
-                match cfg.permits(token, route.scope) {
-                    Err(false) => {
-                        let mut r = fail(StatusCode::UNAUTHORIZED, "A valid access token is needed.");
-                        r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-                        r
-                    }
-                    Err(true) => fail(StatusCode::FORBIDDEN, format!("The token does not have the scope {}.", route.scope)),
-                    Ok(()) => {
-                        let (web, call) = (w.clone(), route.call);
-                        match blocking(move || web.app.call(call, &args)).await {
-                            Some(Ok(v)) => axum::Json(v).into_response(),
-                            Some(Err(e)) => fail(StatusCode::BAD_REQUEST, e),
-                            None => fail(StatusCode::INTERNAL_SERVER_ERROR, "Internal error."),
-                        }
-                    }
-                }
+                call_route(&w, &cfg, route, bearer_token(&parts.headers), args).await
             }
         }
     };
@@ -530,10 +530,10 @@ mod tests {
         fn title(&self) -> &'static str {
             "FRN Test"
         }
-        fn routes(&self) -> &'static [crate::Route] {
+        fn routes(&self) -> &'static [Route] {
             &[
-                crate::Route { method: "GET", path: "/status", scope: "status", call: "status", fixed: "", about: "" },
-                crate::Route { method: "GET", path: "/clients/{id}", scope: "clients", call: "client", fixed: "", about: "" },
+                Route { method: "GET", path: "/status", scope: "status", call: "status", fixed: "", about: "" },
+                Route { method: "GET", path: "/clients/{id}", scope: "clients", call: "client", fixed: "", about: "" },
             ]
         }
         fn call(&self, method: &str, args: &Value) -> Result<Value, String> {

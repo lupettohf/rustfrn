@@ -47,6 +47,12 @@ Commit only at milestones; run the control check (build, tests, comparison with 
   - [x] Request limits; the list of endpoints is part of the API
 - [x] **Milestone commit + control check**
 
-## 5. Second security check
+## 5. Overall recheck of every stage
+- [ ] Server: every command, config key, protocol message and data file of the original
+- [ ] Client: the same
+- [ ] First audit: all attack scripts again, against the final code
+- [ ] Web UI and REST API: live functions, languages, layout, proxies
+
+## 6. Second security check
 - [ ] Re-audit with the web UI and REST API: tokens and scopes, proxy headers, login, sessions, CSRF, injection, access from the network
 - [ ] **Final commit + control check**

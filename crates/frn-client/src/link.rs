@@ -99,6 +99,10 @@ impl Net {
     pub fn list_mode(&self) -> u32 {
         self.info.flags & 3
     }
+    /// Whether the server tells who is in the room, not only how many.
+    pub fn has_client_list(&self) -> bool {
+        !matches!(self.list_mode(), flag::NOLIST | flag::COUNT)
+    }
     pub fn pause(&mut self, d: Duration) {
         self.state = State::Pause(Instant::now() + d);
     }
@@ -441,16 +445,15 @@ impl Core {
     }
 
     pub fn message(&mut self, m: Msg) {
-        let mode = self.net.list_mode();
         let count = |c: &Self, what: &str, n: usize| c.log.log(&format!("{what}: {n}"));
         match m {
             Msg::Idle => self.server_idle(),
             Msg::TxApproved => self.tx_approved(),
             Msg::Sound(idx, data) => {
-                let who = if mode == flag::NOLIST || mode == 2 {
-                    None
-                } else {
+                let who = if self.net.has_client_list() {
                     usize::from(idx).checked_sub(1).and_then(|i| self.net.clients.get(i).cloned())
+                } else {
+                    None
                 };
                 let who = who.or_else(|| self.net.speaker.clone()).unwrap_or_default();
                 self.sound(who, &data);
