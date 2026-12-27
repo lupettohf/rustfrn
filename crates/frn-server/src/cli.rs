@@ -186,7 +186,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
 ];
 
 pub fn log_level(s: &str) -> Option<u8> {
-    const NAMES: [&str; 8] = ["NONE", "DANGER", "WARNING", "ERROR", "LOGIN", "ALL", "VERBOSE", "EXTRA"];
+    const NAMES: [&str; 8] = ["NONE", "DANGER", "WARNING", "ERRORS", "LOGIN", "ALL", "VERBOSE", "EXTRA"];
     if let Ok(n) = s.parse::<u8>() {
         return Some(n.min(7));
     }
@@ -210,10 +210,10 @@ fn check(kind: char, v: &str) -> Res<()> {
     let ok = |c: bool, m: String| if c { Ok(()) } else { usage(m) };
     match kind {
         'M' => ok(matches!(v, "0" | "1" | "2" | "3"), "Invalid manager index".into()),
-        'L' => ok(log_level(v).is_some(), format!("Invalid log level: {v}")),
+        'L' => ok(log_level(v).is_some() && v.parse::<u8>().is_ok_and(|n| n < 8) | v.parse::<u8>().is_err(), format!("Invalid log level: {v}")),
         'N' => ok(v.parse::<u8>().is_ok_and(|n| n < 100), format!("Invalid log level: {v}")),
         'm' => ok(ManagerMode::parse(v).is_some(), "Invalid manager mode".into()),
-        't' => ok(parse_time(v).is_some_and(|t| t > 0), "Invalid time interval".into()),
+        't' => ok(parse_time(v).is_some(), "Invalid time interval".into()),
         'i' => ok(!v.is_empty(), format!("Wrong clientid or email: {v}")),
         'e' => ok(v.contains('@'), format!("Invalid email: {v}")),
         'n' | 'o' => ok(!v.is_empty(), "Empty network name".into()),
@@ -294,12 +294,15 @@ fn dispatch(exe: &str, args: &[String]) -> Res<Outcome> {
         check(k, &v)?;
         call.args.push(v);
     }
+    if matches!(*cmd, "mutetemp" | "blocktemp") && parse_time(call.get('t')) == Some(0) {
+        return usage("Invalid time interval");
+    }
     let conf = match (rest.next(), &o.config) {
         (Some(_), Some(_)) => return usage("Ambiguous config file name"),
         (Some(c), None) | (None, Some(c)) => c.clone(),
         _ => "server.ini".into(),
     };
-    let conf = std::env::current_dir().unwrap_or_default().join(conf);
+    let conf = crate::config::base_dir(Path::new(&conf)).join(conf);
 
     if *cmd == "clientid" {
         println!("{}", frn_common::id::make_id(call.get('e').as_bytes()));
@@ -350,6 +353,7 @@ fn edit_ini(cmd: &str, c: &Call, path: &Path) -> Option<i32> {
         println!("ERROR: {e}");
         Some(if e.starts_with("FRN System Manager not") { 30 } else if e.starts_with("Found too many") { 31 } else { 2 })
     };
+    let _file = frn_common::fsutil::lock_folder(path);
     let mut ini = match Ini::load(path) {
         Ok(i) => i,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && cmd == "setparameter" => Ini::default(),

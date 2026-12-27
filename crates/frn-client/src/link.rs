@@ -35,7 +35,8 @@ pub struct Net {
     /// Server or room chosen by a DTMF command.
     pub chosen: Option<Target>,
     attempts: i64,
-    use_dynamic: bool,
+    /// Which of the passwords is in use, see `Core::passwords`.
+    password: usize,
     last_write: Instant,
     since: Instant,
     pub probe_gen: u64,
@@ -69,7 +70,7 @@ impl Net {
             on_backup: false,
             chosen: None,
             attempts: c.server.reconnect_count,
-            use_dynamic: false,
+            password: 0,
             last_write: now,
             since: now,
             probe_gen: 0,
@@ -109,7 +110,7 @@ impl Net {
     pub fn reset_target(&mut self, c: &Config) {
         self.on_backup = false;
         self.chosen = None;
-        self.use_dynamic = false;
+        self.password = 0;
         self.attempts = c.server.reconnect_count;
         self.stop_probe();
     }
@@ -169,8 +170,9 @@ impl Core {
         self.net.on_backup = backup.is_some();
         let t = self.net.chosen.clone().or(backup).unwrap_or_else(|| self.cfg.server.main.clone());
         let c = self.cfg.clone();
-        let password = if self.net.use_dynamic { self.dynamic_password(&t.address) } else { None };
-        self.net.use_dynamic = password.is_some();
+        let passwords = self.passwords(&t.address);
+        self.net.password = self.net.password.min(passwords.len() - 1);
+        let password = (self.net.password > 0).then(|| passwords[self.net.password].clone());
         let password = password.unwrap_or_else(|| c.auth.password.clone());
         if let Some(p) = net::proxy_for(&c.internet, &t) {
             self.log.log(&format!("Connecting to proxy-server: {:?}:{}:{} ...", p.kind, p.address, p.port).replace("Socks", "SOCKS").replace("Http", "HTTP"));
@@ -191,13 +193,19 @@ impl Core {
         }
     }
 
-    fn dynamic_password(&self, host: &str) -> Option<String> {
-        if self.cfg.manager.mode == DynMode::No {
-            return None;
+    /// The static password, then the dynamic ones: the stored and the one of
+    /// the configuration.
+    fn passwords(&self, host: &str) -> Vec<String> {
+        let mut l = vec![self.cfg.auth.password.clone()];
+        if self.cfg.manager.mode != DynMode::No {
+            let more = files::dynamic_password(&self.cfg, host).into_iter().chain([self.cfg.auth.dynamic_password.clone()]);
+            for p in more {
+                if !p.is_empty() && !l.contains(&p) {
+                    l.push(p);
+                }
+            }
         }
-        files::dynamic_password(&self.cfg, host)
-            .or_else(|| Some(self.cfg.auth.dynamic_password.clone()))
-            .filter(|p| !p.is_empty() && *p != self.cfg.auth.password)
+        l
     }
 
     pub fn logged_in(&mut self, r: Result<Session, ConnectError>) {
@@ -281,7 +289,7 @@ impl Core {
             self.log.log(&format!("FRN server protocol error: {text}"));
             return if r == Refusal::Error { self.attempt_failed() } else { self.reconnect_pause(self.cfg.server.reconnect_interval) };
         }
-        let was_dynamic = self.net.use_dynamic;
+        let was_dynamic = self.net.password > 0;
         self.log.log(&format!("FRN server answer: {text}: {}", if was_dynamic { "Dynamic/EMail" } else { "Static" }));
         if !was_dynamic {
             let c = self.cfg.clone();
@@ -299,19 +307,19 @@ impl Core {
                 ];
                 self.exec(s, &args);
             }
-            if self.dynamic_password(&self.net.target.address).is_some() {
-                self.net.use_dynamic = true;
-                return self.connect();
-            }
         }
-        self.net.use_dynamic = false;
+        if self.net.password + 1 < self.passwords(&self.net.target.address).len() {
+            self.net.password += 1;
+            return self.connect();
+        }
+        self.net.password = 0;
         self.log.log(&format!("FRN server protocol error: {text}: Static{}", if was_dynamic { " & Dynamic" } else { "" }));
         self.attempt_failed();
     }
 
     /// Counts a failed attempt; after the last one the other server is tried.
     fn attempt_failed(&mut self) {
-        self.net.use_dynamic = false;
+        self.net.password = 0;
         self.net.attempts -= 1;
         if self.net.attempts <= 0 {
             self.net.attempts = self.cfg.server.reconnect_count;
@@ -578,11 +586,16 @@ impl Core {
         self.net.find(id).or(author).cloned().unwrap_or(Person { id: id.into(), ..Person::default() })
     }
 
+    /// Somebody as the log shows them.
+    pub fn shown(&self, who: &Person) -> String {
+        let d = self.cfg.system.rx_delimiter;
+        if self.cfg.system.log.rx_long || who.id.is_empty() { who.log_fields(d) } else { format!("{}{d} {}", who.callsign, who.city) }
+    }
+
     fn text_received(&mut self, from: &str, text: &[String], private: bool) {
         let who = self.person(from);
-        let d = self.cfg.system.rx_delimiter;
         let kind = if private { "Private" } else { "Public" };
-        self.log.log(&format!("{kind} message from: {}", who.log_fields(d)));
+        self.log.log(&format!("{kind} message from: {}", self.shown(&who)));
         for l in text.iter().take(20) {
             self.log.log(&format!("> {}", l.chars().take(1000).collect::<String>()));
         }
@@ -643,7 +656,7 @@ impl Core {
         if to.is_empty() {
             self.log.log("Sent public message: ");
         } else {
-            self.log.log(&format!("Sent private message to: {}", self.person(to).log_fields(self.cfg.system.rx_delimiter)));
+            self.log.log(&format!("Sent private message to: {}", self.shown(&self.person(to))));
         }
         self.log.log(&format!(">> {text}"));
         // Public messages come back from the server, if they are received at all.

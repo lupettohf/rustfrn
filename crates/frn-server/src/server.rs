@@ -30,7 +30,7 @@ pub fn start(r: &StartRequest) -> i32 {
     if r.pid_file && r.mode != Start::Debug {
         if let Ok(pid) = process::read_pid(&cfg.pid_file) {
             if pid != std::process::id() as i32 && process::running(&cfg.pid_file, pid) {
-                return fail(4, &format!("server is already running with PID={pid} [{}]", cfg.pid_file.display()));
+                return fail(4, &format!("FRNServer{} already running? (check {})", if r.mode == Start::Daemon { " daemon" } else { "" }, cfg.pid_file.display()));
             }
         }
     }
@@ -95,15 +95,17 @@ pub fn start(r: &StartRequest) -> i32 {
 fn banner(log: &Logger, cfg: &Config) {
     log.raw(&cli::banner());
     cfg.warnings.iter().for_each(|w| log.raw(w));
-    if cfg.room.manager_mode != ManagerMode::Standalone {
-        log.raw(&format!("INFO: Server-wide FRN-System-Manager mode: {}", cfg.room.manager_mode.name()));
-    }
+    log.raw(&format!("INFO: Server-wide FRN-System-Manager mode: {}", cfg.room.manager_mode.name()));
     if cfg.room.manager_mode < ManagerMode::Light && cfg.owner_password.is_empty() {
         log.raw("WARNING: The owner's e-mail address alone gives the rights of the owner; set [Server].ServerOwnerPassword");
     }
     for m in &cfg.managers {
         log.raw(&format!("INFO: FRN-System-Manager[{}]: {}:{}", m.index, m.address, m.port));
     }
+}
+
+pub fn no_manager_warning(i: usize, room: &str) -> String {
+    format!("Net #{i} \"{room}\": WARNING: no active managers for the net(room); switching net(room) manager mode to STANDALONE")
 }
 
 struct Listeners {
@@ -114,7 +116,7 @@ struct Listeners {
 }
 
 impl Listeners {
-    fn open(cfg: &Config, tx: &mpsc::Sender<Event>, limits: &Arc<Limits>, log: &Logger) -> Self {
+    fn open(cfg: &Config, tx: &mpsc::Sender<Event>, limits: &Arc<Limits>, log: &Arc<Logger>) -> Self {
         let mut l = Self { tasks: Vec::new(), failed: Vec::new(), retry: Instant::now() };
         if cfg.command_enabled {
             let ips = match cfg.command_ip {
@@ -129,7 +131,7 @@ impl Listeners {
         l.attempt(cfg, tx, limits, log);
         l
     }
-    fn attempt(&mut self, cfg: &Config, tx: &mpsc::Sender<Event>, limits: &Arc<Limits>, log: &Logger) {
+    fn attempt(&mut self, cfg: &Config, tx: &mpsc::Sender<Event>, limits: &Arc<Limits>, log: &Arc<Logger>) {
         self.retry = Instant::now() + Duration::from_secs(10);
         for (command, ip, port) in std::mem::take(&mut self.failed) {
             let name = format!(
@@ -141,7 +143,7 @@ impl Listeners {
                 Ok(s) => {
                     log.log(&format!("Start listening: {name}"));
                     let t = if command {
-                        tokio::spawn(conn::accept_commands(s, tx.clone()))
+                        tokio::spawn(conn::accept_commands(s, tx.clone(), (cfg.command_log_level > 0).then(|| log.clone())))
                     } else {
                         tokio::spawn(conn::accept_clients(s, tx.clone(), limits.clone()))
                     };
@@ -168,7 +170,12 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
     let (tx, mut rx) = mpsc::channel(4096);
     notes.iter().for_each(|n| log.log(n));
     for (i, r) in rooms.iter().enumerate() {
-        log.log(&format!("Net #{i} \"{}\": {}", r.name, r.describe(&cfg)));
+        let options = r.describe(&cfg);
+        let sep = if options.is_empty() { "" } else { ", options: " };
+        log.log(&format!(" Net: \"{}\"{sep}{options}", r.name));
+        if r.no_manager {
+            log.log(&no_manager_warning(i, &r.name));
+        }
     }
     let reopen = cfg.reopen_signal;
     let mut hub = Hub::new(Arc::new(cfg), log.clone(), limits.clone());
@@ -220,6 +227,8 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
     drop(web);
     listeners.close(&log).await;
     log.log("Listener: stop listen all bindings");
+    // The managers see the connection end; no need to report every client.
+    hub.managers.clear();
     let all: Vec<_> = hub.clients.keys().copied().collect();
     all.into_iter().for_each(|cid| hub.drop_client(cid, Cause::ServerStop, ""));
     tokio::time::sleep(Duration::from_millis(100)).await;

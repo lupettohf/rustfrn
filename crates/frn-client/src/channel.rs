@@ -193,6 +193,9 @@ impl Core {
     }
 
     fn command(&mut self, code: u8, a: Args) -> Option<Reply> {
+        if let Some(t) = self.command_text(code, Args(a.0)) {
+            self.log_command(&t);
+        }
         match code {
             b'R' | b'X' | b'M' | b'B' | b'z' | b'W' | b'g' | b'h' | b'a' | b'e' => self.local_command(code, a),
             b'n' | b'f' | b'C' | b'T' | b'U' | b'D'..=b'L' | b'S' => self.room_command(code, a),
@@ -204,6 +207,77 @@ impl Core {
         if self.cfg.system.log.channel_commands || self.cfg.command.log {
             self.log.log(&format!("Got channel command: {text}"));
         }
+    }
+
+    /// A channel command as the log shows it.
+    fn command_text(&self, code: u8, mut a: Args) -> Option<String> {
+        let s = |a: &mut Args| a.str().map(crate::lists::clean);
+        let on = |a: &mut Args, y: &str, n: &str| a.byte().map(|b| if b == b'1' { y } else { n }.to_owned());
+        Some(match code {
+            b'R' => "Uptime".into(),
+            b'X' => "DPid".into(),
+            b'M' => "ReopenLog".into(),
+            b'B' => "Stop".into(),
+            b'z' => "Reload".into(),
+            b'W' => "LogText".into(),
+            b'g' => "ListNets".into(),
+            b'h' => ["StopWork", "StartWork", "StatusWork"].get(usize::from(*a.0.get(1)?).wrapping_sub(48))?.to_string(),
+            b'a' => if a.0 == b"01" { "CarrierOn" } else { "CarrierOff" }.into(),
+            b'e' => format!("Interface, code={}", String::from_utf8_lossy(a.0)),
+            b'n' => "Buffers".into(),
+            b'f' => "CurrentNet".into(),
+            b'C' => "List".into(),
+            b'T' => "Reconnect".into(),
+            b'U' => {
+                a.str()?;
+                let (to, text) = (s(&mut a)?, s(&mut a)?);
+                if to.is_empty() {
+                    format!("Public (send public message), text=\"{text}\"")
+                } else {
+                    format!("Private (send private message), clientid={to}, text=\"{text}\"")
+                }
+            }
+            b'D' | b'E' => {
+                a.str()?;
+                let (time, who) = (s(&mut a)?, s(&mut a)?);
+                let what = if code == b'D' { "Mute" } else { "Block" };
+                match a.byte()? {
+                    b'1' if time.is_empty() => format!("{what}, clientid={who}"),
+                    b'1' => format!("{what}Temp, clientid={who}, time={time}"),
+                    _ => format!("Un{}, clientid={who}", what.to_lowercase()),
+                }
+            }
+            b'F' => {
+                a.str()?;
+                let who = s(&mut a)?;
+                format!("{}, clientid={who}", on(&mut a, "AdminAdd", "AdminDel")?)
+            }
+            b'G' | b'H' => {
+                a.str()?;
+                let mail = s(&mut a)?;
+                let names = if code == b'G' { ("RightAdd", "RightDel") } else { ("RightMark", "RightUnmark") };
+                format!("{}, email={mail}", on(&mut a, names.0, names.1)?)
+            }
+            b'I' => {
+                a.str()?;
+                format!("NoticeSet, text=\"{}\"", s(&mut a)?)
+            }
+            b'J' => "NoticeClear".into(),
+            b'K' | b'L' => {
+                a.str()?;
+                let what = if code == b'K' { "Conn" } else { "Talk" };
+                format!("{what}{}", match a.byte()? { b'?' => "Status", b'1' => "Enable", _ => "Disable" })
+            }
+            b'S' => {
+                let who = s(&mut a)?;
+                a.str()?;
+                let to = s(&mut a)?;
+                let hex = std::str::from_utf8(a.0).ok()?;
+                let secs = u64::from_str_radix(if hex.len() > 2 { hex.get(2..)? } else { hex }, 16).ok()?;
+                if secs > 0 { format!("MoveTemp, clientid={who}, net={to}, time={secs}") } else { format!("Move, clientid={who}, net={to}") }
+            }
+            _ => return None,
+        })
     }
 
     /// Commands that work without a connection.
@@ -224,7 +298,6 @@ impl Core {
                 Some(Reply::Ok)
             }
             b'z' => {
-                self.log_command("Reload");
                 Some(match self.reload() {
                     Ok(()) => Reply::Ok,
                     Err(e) => {
@@ -257,7 +330,6 @@ impl Core {
                     b"01" => true,
                     _ => return None,
                 };
-                self.log_command(if self.voice.ctrl { "CarrierOn" } else { "CarrierOff" });
                 Some(Reply::Ok)
             }
             b'e' => {
@@ -301,7 +373,7 @@ impl Core {
         let owner = role >= 2;
         let id = |s: &str| (!s.is_empty() && s.len() <= 100 && !s.contains(['<', '>'])).then(|| crate::lists::clean(s));
         let line = match code {
-            b'n' => return Some(one(self.voice.buffered_ms().to_string())),
+            b'n' => return Some(one((self.cfg.audio.buffer_limit as usize / 40).saturating_sub(self.voice.buffered()).to_string())),
             b'f' => return Some(one(self.net.info.network.clone())),
             b'C' if !self.net.has_client_list() => return Some(Reply::Error("NOLIST")),
             b'C' => return Some(Reply::Lines(self.net.clients.iter().map(encode_v1).collect())),
@@ -329,7 +401,6 @@ impl Core {
                 if !admin {
                     return Some(Reply::Error("NOTADMIN"));
                 }
-                self.log_command(&format!("{}{}, clientid={who}", if on { "" } else { "Un" }, if code == b'D' { "Mute" } else { "Block" }));
                 let (set, clear) = if code == b'D' { ("MC", "UM") } else { ("BC", "UC") };
                 let ti = if secs > 0 && self.net.has(flag::TEMP_MUTE) { format!("<TI>{secs}</TI>") } else { String::new() };
                 match on {
@@ -409,7 +480,6 @@ impl Core {
             }
             _ => return None,
         };
-        self.log_command(String::from_utf8_lossy(&line).as_ref());
         self.send([line, b"\r\n".to_vec()].concat());
         Some(Reply::Ok)
     }

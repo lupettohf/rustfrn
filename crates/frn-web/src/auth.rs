@@ -35,6 +35,9 @@ struct Failures {
     until: Instant,
 }
 
+/// Wrong passwords no longer count after this time without another one.
+const FORGIVE: Duration = Duration::from_secs(900);
+
 pub struct Auth {
     cfg: WebConfig,
     hash: Mutex<String>,
@@ -77,6 +80,12 @@ fn first_password(path: &Path) -> Result<String, String> {
     let open = |o: &mut std::fs::OpenOptions| o.custom_flags(libc::O_NOFOLLOW).open(path);
     match open(std::fs::OpenOptions::new().read(true)) {
         Ok(f) => {
+            use std::os::unix::fs::MetadataExt;
+            let m = f.metadata().map_err(|e| e.to_string())?;
+            // SAFETY: geteuid has no preconditions.
+            if m.mode() & 0o022 != 0 || m.uid() != 0 && m.uid() != unsafe { libc::geteuid() } {
+                return Err("other users can change the file; delete it to get a new one".into());
+            }
             let mut s = String::new();
             f.take(1000).read_to_string(&mut s).map_err(|e| e.to_string())?;
             let s = s.trim();
@@ -149,6 +158,9 @@ impl Auth {
             }
         }
         let e = f.entry(ip).or_insert(Failures { count: 0, until: now });
+        if now.saturating_duration_since(e.until) > FORGIVE {
+            e.count = 0;
+        }
         e.count = e.count.saturating_add(1);
         let secs = if e.count < FREE_TRIES { 0 } else { MAX_WAIT.min(1 << (e.count - FREE_TRIES + 1).min(16)) };
         e.until = now + Duration::from_secs(secs);
@@ -199,7 +211,7 @@ impl Auth {
         }
         let h = hash(new)?;
         let path = &self.cfg.ini;
-        let _file = crate::file_lock();
+        let _file = crate::file_lock(path);
         let save = || -> Result<(), String> {
             let mut ini = Ini::load(path).map_err(|e| e.to_string())?;
             ini.set(SECTION, "WebPasswordHash", &h)?;

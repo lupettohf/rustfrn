@@ -1,5 +1,6 @@
 //! People and lists as sent by the server.
-use frn_common::{chan::{put_str, Args}, charset::Charset, id::is_valid_id, log::escape};
+pub use frn_common::proto::{clean, tag};
+use frn_common::{proto::hex2, chan::{put_str, Args}, charset::Charset, id::is_valid_id, log::escape};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Person {
@@ -49,14 +50,6 @@ pub enum Edit {
     Flags(usize, u8),
 }
 
-/// Value of `<K>...</K>`, tolerant about anything around it.
-pub fn tag<'a>(line: &'a [u8], k: &str) -> Option<&'a [u8]> {
-    let find = |h: &[u8], n: &str| h.windows(n.len()).position(|w| w == n.as_bytes());
-    let a = find(line, &format!("<{k}>"))? + k.len() + 2;
-    let b = find(&line[a..], &format!("</{k}>"))?;
-    Some(&line[a..a + b])
-}
-
 pub fn person_v0(line: &[u8], cs: &Charset) -> Person {
     let t = |k| tag(line, k).map(|v| clean(&cs.decode(v))).unwrap_or_default();
     let n = |k| tag(line, k).and_then(|v| std::str::from_utf8(v).ok()?.trim().parse::<u8>().ok());
@@ -75,22 +68,12 @@ pub fn person_v0(line: &[u8], cs: &Charset) -> Person {
     }
 }
 
-/// Text from other people must not carry terminal control sequences.
-pub fn clean(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).collect()
-}
-
 fn set_flags(p: &mut Person, f: u8) {
     p.status = f & 3;
     p.listen_only = f & 4 != 0;
     p.muted = f & 8 != 0;
     p.client_type = f >> 4 & 3;
 }
-fn hex2(b: &[u8]) -> Option<u8> {
-    let s = std::str::from_utf8(b.get(..2)?).ok()?;
-    s.bytes().all(|c| c.is_ascii_hexdigit()).then(|| u8::from_str_radix(s, 16).ok())?
-}
-
 fn person_fields(b: &[u8]) -> Option<(Person, Item)> {
     let (mut p, mut it) = (Person::default(), Item::default());
     let mut a = Args(b);

@@ -136,7 +136,7 @@ impl ApiConfig {
 /// `public`, `create` {name, scopes} or `revoke` name. Returns the new
 /// configuration and, once only, a new token.
 pub fn change(path: &Path, args: &Value) -> Result<(ApiConfig, Option<String>), String> {
-    let _file = crate::file_lock();
+    let _file = crate::file_lock(path);
     let mut ini = Ini::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut token = None;
     if let Some(on) = args["enabled"].as_bool() {

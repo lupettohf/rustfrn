@@ -37,8 +37,8 @@ ConnectOnStart | bool | Yes | Connect when the program starts |
 ~ProtoShortFrames | bool | No | Short audio frames | Less delay if the server supports them.
 ~ProtoClientVersion | bool | Yes | Tell the server this program's version |
 ~TxStartGap | int 0..2000 ms | 0 | Silence before a transmission |
-~RxAlignEnabled | bool | No | Buffer sound before playing |
-~RxAlignTime | int 400..1000 ms | 600 | Buffered time |
+~RxAlignEnabled | bool | No | Skip late sound |
+~RxAlignTime | int 400..1000 ms | 600 | Late means |
 
 = Internet
 [Internet]
@@ -60,7 +60,7 @@ ManagerPort | port | 10025 | System manager port |
 [Message]
 PrivateAutoResponse | text | | Answer | Empty: none.
 LoopProtection | bool | Yes | Answer the same message only once |
-LoopProtectionTime | int 10..86400 s | 60 | Within |
+LoopProtectionTime | time | 60 | Within |
 !MessageHookScript | text | | Script: message received |
 
 = Radio
@@ -173,6 +173,7 @@ MaxRecordTime | int 60..86400 s | 3600 | Longest recording |
 [System]
 LogClientList | choice NONE,OFF,NO,0=Nothing / NUMBER,1,YES,Y,ON=Number / FULL,2=Full / ID,3=Full with IDs | NUMBER | Client list |
 LogCarrier | bool | Yes | Signals of the receiver |
+LogRxLong | bool | Yes | Senders with all details |
 LogTx | bool | Yes | Own transmissions |
 LogRx | bool | Yes | Received transmissions |
 LogPtt | bool | No | Switching of the transmitter |
@@ -186,7 +187,7 @@ LogExec | bool | Yes | Started scripts |
 LogReconnectPause | bool | Yes | Pauses before reconnecting |
 LogCheckServer | bool | Yes | Checks of the main server |
 LogBackupServerMode | bool | Yes | Use of the backup server |
-LogKeepalive | bool | No | Signs of life |
+~CharsetName | text | | Character set of the log | Empty: UTF-8.
 LogTiming | bool | No | Timing |
 LogChannelCommands | bool | No | Commands from the command line |
 

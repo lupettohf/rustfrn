@@ -211,8 +211,9 @@ impl Wire {
             .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
             .open(&dev)
             .and_then(|f| {
-                if matches!(self.kind, Kind::Com { .. }) {
-                    setup_serial(&f)?;
+                match self.kind {
+                    Kind::Com { .. } => setup_serial(&f)?,
+                    _ => check_hidraw(&f)?,
                 }
                 Ok(f)
             });
@@ -333,6 +334,15 @@ fn check(r: i32) -> std::io::Result<()> {
     if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
 }
 
+/// Reports written to anything else, such as a disk, would destroy data.
+fn check_hidraw(f: &File) -> std::io::Result<()> {
+    const HIDIOCGRAWINFO: libc::c_ulong = 0x8008_4803;
+    let mut info = [0u8; 8];
+    // SAFETY: the request stores 8 bytes (bus, vendor, product) into the array.
+    check(unsafe { libc::ioctl(f.as_raw_fd(), HIDIOCGRAWINFO as _, info.as_mut_ptr()) })
+        .map_err(|_| std::io::Error::other("not a USB sound device (hidraw)"))
+}
+
 fn setup_serial(f: &File) -> std::io::Result<()> {
     let fd = f.as_raw_fd();
     // SAFETY: termios is plain data and filled in by tcgetattr before use.
@@ -371,6 +381,16 @@ mod tests {
             o.set(false);
             assert_eq!((d.exists(), i.get()), (off, false), "{mode}");
         }
+        let _ = std::fs::remove_file(d);
+    }
+    #[test]
+    fn writes_only_to_hidraw() {
+        let d = std::env::temp_dir().join(format!("frn-disk-{}", std::process::id()));
+        std::fs::write(&d, "precious").unwrap();
+        let mut w = p(&format!("CM108:{}:GPIO3", d.display()), "PTT", true).unwrap();
+        w.set(true);
+        assert!(w.error.take().unwrap().contains("hidraw"));
+        assert_eq!(std::fs::read(&d).unwrap(), b"precious");
         let _ = std::fs::remove_file(d);
     }
     #[test]

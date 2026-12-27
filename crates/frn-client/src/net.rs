@@ -4,7 +4,8 @@ use crate::{
     lists::{self, Edit, Item, Person},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use frn_common::{chan::put_str, charset::Charset};
+pub use frn_common::proto::flag;
+use frn_common::{charset::Charset, proto::{self, Hello}};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
@@ -21,20 +22,6 @@ const MAX_LINE: usize = 16_384;
 const MAX_MESSAGE: usize = 4 << 20;
 /// Time for the answer to our greeting.
 const LOGIN_TIME: Duration = Duration::from_secs(30);
-
-pub mod flag {
-    pub const DIFF: u32 = 3;
-    pub const NOLIST: u32 = 1;
-    pub const COUNT: u32 = 2;
-    pub const SOUND_ACK: u32 = 4;
-    pub const UTF8: u32 = 8;
-    pub const SHORT_FRAMES: u32 = 0x10;
-    pub const NO_MESSAGES: u32 = 0x40;
-    pub const TEMP_MUTE: u32 = 0x100;
-    pub const NET_CHANGE: u32 = 0x200;
-    pub const MOVE_CLIENT: u32 = 0x400;
-    pub const CACHE: u32 = 0x800;
-}
 
 pub fn flag_names(f: u32) -> Vec<&'static str> {
     let mut v = vec![["FRN", "NOLIST", "COUNT", "DIFF"][(f & 3) as usize]];
@@ -327,26 +314,6 @@ pub fn proxy_for<'a>(net: &'a Internet, t: &Target) -> Option<&'a Proxy> {
     net.proxy.as_ref().filter(|_| t.use_proxy)
 }
 
-fn cut(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
-}
-
-/// Fields as (tag, text, most characters), in the charset of old servers.
-pub fn push_fields(o: &mut Vec<u8>, cs: &Charset, f: &[(&str, &str, usize)]) {
-    for (k, v, max) in f {
-        o.extend(format!("<{k}>").bytes());
-        o.extend(cs.encode(&cut(v, *max)));
-        o.extend(format!("</{k}>").bytes());
-    }
-}
-/// Fields as (digit, text, most characters) in UTF-8; empty ones are left out.
-pub fn push_tlv(o: &mut Vec<u8>, f: &[(u8, &str, usize)]) {
-    for (t, v, max) in f.iter().filter(|f| !f.1.is_empty()) {
-        o.push(*t);
-        put_str(o, cut(v, *max).as_bytes());
-    }
-}
-
 pub fn requested_flags(c: &Config) -> u32 {
     use flag::*;
     let s = &c.server;
@@ -367,51 +334,21 @@ pub fn requested_flags(c: &Config) -> u32 {
 
 pub fn hello(c: &Config, network: &str, password: &str, version: &str) -> Vec<u8> {
     let a: &Auth = &c.auth;
-    let kind = a.client_type.to_string();
-    let mut o = format!("CT:<VX>{}</VX>", c.server.version).into_bytes();
-    push_fields(&mut o, &a.charset, &[
-        ("EA", &a.email, 100),
-        ("PW", password, 100),
-        ("ON", &a.callsign, 37),
-        ("CL", &kind, 1),
-        ("BC", &a.band, 22),
-        ("DS", &a.description, 50),
-        ("NN", &a.country, 64),
-        ("CT", &a.city, 43),
-        ("NT", network, 20),
-    ]);
-    if c.server.send_version {
-        o.extend(format!("<AVR>{version}</AVR>").bytes());
+    Hello {
+        version: &c.server.version.to_string(),
+        email: &a.email,
+        password,
+        callsign: &a.callsign,
+        client_type: a.client_type,
+        band: &a.band,
+        description: &a.description,
+        country: &a.country,
+        city: &a.city,
+        network,
+        build: c.server.send_version.then_some(version),
+        flags: requested_flags(c),
     }
-    // The server derives the type from the band and compares it with this digit.
-    let digit = match a.band.as_str() {
-        "Crosslink" => 0,
-        "PC Only" | "Parrot" => 2,
-        _ => 1,
-    };
-    o.extend(format!("<CEF>{}</CEF><U8TF>{digit}", requested_flags(c)).bytes());
-    push_tlv(&mut o, &[
-        (b'0', &a.email, 100),
-        (b'1', password, 100),
-        (b'2', &a.callsign, 50),
-        (b'3', &a.band, 36),
-    ]);
-    // Always present, even if empty: servers of this family need all fields.
-    o.push(b'4');
-    put_str(&mut o, cut(&a.description, 70).as_bytes());
-    push_tlv(&mut o, &[(b'5', &a.country, 64), (b'6', &a.city, 63)]);
-    o.push(b'7');
-    put_str(&mut o, cut(network, 32).as_bytes());
-    o.extend(b"</U8TF>\r\n");
-    o
-}
-
-/// Answer to the challenge of old servers.
-fn kp_answer(kp: &[u8]) -> Option<String> {
-    let n = |i: usize| std::str::from_utf8(kp.get(i..i + 2)?).ok()?.parse::<u32>().ok();
-    let (a, b, c) = (n(0)?, n(2)?, n(4)?);
-    let s = format!("{:05}", (a + 2) * (b + 1) + (c + 4) * (c + 7)).into_bytes();
-    Some([3, 0, 2, 4, 1].iter().map(|i| s[*i] as char).collect())
+    .encode(|s| a.charset.encode(s))
 }
 
 fn parse_info(l: &[u8], cs: &Charset) -> Info {
@@ -519,8 +456,8 @@ pub fn login(c: &Config, t: &Target, password: &str, version: &str) -> Result<Se
     info.client_version = std::str::from_utf8(&first).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(9_999_999);
     let v = info.server_version;
     let mut o = Vec::new();
-    if v < 2_012_000 || (2_012_001..=2_013_999).contains(&v) && v != 2_013_002 {
-        let kp = lists::tag(&l, "KP").and_then(kp_answer).ok_or_else(|| bad("No control value tag"))?;
+    if proto::wants_answer(v) {
+        let kp = lists::tag(&l, "KP").and_then(proto::kp_answer).ok_or_else(|| bad("No control value tag"))?;
         o.extend(format!("{kp}\r\n").bytes());
     }
     if c.server.status != 0 {
@@ -775,11 +712,6 @@ mod tests {
         assert_eq!(String::from_utf8(h).unwrap(), "CT:<VX>2014004</VX><EA>a@b.it</EA><PW>pass</PW><ON>GWCALL, Andrea</ON><CL>1</CL><BC>433500 #88.5</BC><DS>FRNclient: alterfrn.ucoz.ru</DS><NN>Italy</NN><CT>Rome - Center</CT><NT>Test</NT><AVR>V</AVR><CEF>1869</CEF><U8TF>1006a@b.it104pass20EGWCALL, Andrea30C433500 #88.541BFRNclient: alterfrn.ucoz.ru505Italy60DRome - Center704Test</U8TF>\r\n");
         assert_eq!(requested_flags(&cfg("[Server]\nProtoListFormat=DIFF\n").unwrap()), 1871);
         assert_eq!(requested_flags(&cfg("[Server]\nProtoShortFrames=1\n").unwrap()), 1885);
-    }
-    #[test]
-    fn challenge() {
-        assert_eq!(kp_answer(b"123456").unwrap(), "70204");
-        assert!(kp_answer(b"12x").is_none());
     }
     #[test]
     fn lines_have_limits() {

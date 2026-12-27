@@ -26,6 +26,7 @@ pub struct Sanction {
     pub who: Person,
     pub created: i64,
     pub by_call: String,
+    pub by_unicode: bool,
     pub by_role: u8,
     pub by_id: String,
     /// Seconds, `None` when permanent.
@@ -133,6 +134,7 @@ impl Record for Sanction {
         Some(Self {
             id: full_id(f[1])?,
             by_call: text(f[2], f[9], &cs)?,
+            by_unicode: !f[9].is_empty(),
             who: Person {
                 country: text(f[3], f[10], &cs)?,
                 city: text(f[4], f[11], &cs)?,
@@ -151,7 +153,7 @@ impl Record for Sanction {
     fn format(&self, rooms: &dyn Rooms) -> Option<String> {
         let cs = rooms.charset(&self.room);
         let p = &self.who;
-        let b = both(&self.by_call, false, &cs);
+        let b = both(&self.by_call, self.by_unicode, &cs);
         let t = [&p.country, &p.city, &p.band, &p.callsign].map(|s| both(s, p.unicode, &cs));
         Some(format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|u{}|{}|{}|{}|{}|{}|{}|{}|{}",
@@ -297,11 +299,12 @@ pub fn render<R: Record>(recs: &[R], rooms: &dyn Rooms) -> Vec<u8> {
     t.into_bytes()
 }
 
-pub fn load_owner(path: &Path, cs: &Charset) -> Option<String> {
+pub fn load_owner(path: &Path, cs: &Charset) -> Option<(String, bool)> {
     let t = std::fs::read_to_string(path).ok()?;
     let line = t.lines().find_map(|l| l.trim().strip_prefix("CALLSIGN|"))?;
     let mut f = line.split('|');
-    text(f.next()?, f.next().unwrap_or(""), cs)
+    let (a, u) = (f.next()?, f.next().unwrap_or("").trim());
+    Some((text(a, u, cs)?, !u.is_empty()))
 }
 pub fn render_owner(call: &str, unicode: bool, cs: &Charset) -> Vec<u8> {
     let (a, u) = both(call, unicode, cs);

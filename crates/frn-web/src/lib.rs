@@ -92,7 +92,12 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Hold this while reading, changing and writing the configuration file, so
 /// that no change gets lost.
-pub fn file_lock() -> std::sync::MutexGuard<'static, ()> {
+pub fn file_lock(file: &std::path::Path) -> FileLock {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    let inside = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    FileLock { _outside: frn_common::fsutil::lock_folder(file), _inside: inside }
+}
+pub struct FileLock {
+    _outside: Option<std::fs::File>,
+    _inside: std::sync::MutexGuard<'static, ()>,
 }

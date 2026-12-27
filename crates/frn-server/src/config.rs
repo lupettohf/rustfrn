@@ -192,6 +192,20 @@ pub fn local_ip(v: IpVersion) -> std::net::IpAddr {
 
 pub const MANAGER_SECTIONS: [&str; 4] = ["Manager", "Manager1", "Manager2", "Manager3"];
 
+/// Relative names count from the folder of the program, as in the original. An
+/// installation that keeps its files apart from the program can instead be
+/// started from their folder.
+pub fn base_dir(config: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
+    let own = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_owned));
+    let folder = config.parent().and_then(|p| std::fs::canonicalize(p).ok());
+    match own {
+        Some(d) if config.is_relative() && d.join(config).is_file() => d,
+        Some(d) if config.is_absolute() && folder.as_ref() != Some(&cwd) && std::fs::canonicalize(&d).ok() == folder => d,
+        _ => cwd,
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
         let ini = Ini::load(path).map_err(|e| e.to_string())?;
@@ -203,7 +217,7 @@ impl Config {
         let y = Reader(ini, "System");
         let c = Reader(ini, "Command");
         let mut warnings = Vec::new();
-        let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
+        let cwd = base_dir(path);
         let data_dir = cwd.join(y.text("DataDir"));
         let file = |k: &str, d: &str| data_dir.join(y.str(k).unwrap_or_else(|| d.into()));
         let charset = |r: &Reader, k: &str| -> Result<Option<Charset>, String> {
@@ -266,7 +280,7 @@ impl Config {
             quarantine_time: s.int0("QuarantineTime", 0, 0, 4000),
             short_frames: s.bool("ShortFrames", true),
             output_buffer_limit: s.int("OutputBufferLimit", 131_072, 4096, 16_777_216) as usize,
-            output_buffer_factor: s.int("OutputBufferFactor", 3, 1, 10),
+            output_buffer_factor: s.int("OutputBufferFactor", 3, 0, 10).max(1),
             log_client_level: y.raw_int("LogClientLevel").unwrap_or(2).clamp(0, 9) as u8,
             speech_limit: s.bool("SpeechLimit", true),
             allow_server_owner: s.bool("AlwaysAllowServerOwner", true),
@@ -386,7 +400,7 @@ impl Config {
                 "SIGUSR2" | "USR2" | "U2" | "1" => libc::SIGUSR2,
                 _ => libc::SIGUSR1,
             },
-            networks_file: file("NetworksFileName", "networks.cfg"),
+            networks_file: cwd.join(y.str("NetworksFileName").unwrap_or_else(|| "networks.cfg".into())),
             admins_file: file("AdminsFileName", "admins.dat"),
             mutes_file: file("MutesFileName", "mutes.dat"),
             blocks_file: file("BlocksFileName", "blocks.dat"),
@@ -394,7 +408,7 @@ impl Config {
             rights_file: file("RightsFileName", "rights.dat"),
             notices_file: file("NoticesFileName", "notices.dat"),
             owner_file: file("OwnerFileName", "owner.dat"),
-            intflags_file: file("IntFlagsFileName", "intflags.cfg"),
+            intflags_file: cwd.join(y.str("IntFlagsFileName").unwrap_or_else(|| "intflags.cfg".into())),
             data_dir: data_dir.clone(),
             system_charset: charset(&y, "SystemCharsetName")?,
             pid_file: Path::new("/var/run")

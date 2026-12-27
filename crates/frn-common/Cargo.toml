@@ -5,9 +5,14 @@ edition.workspace = true
 
 [dependencies]
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-libc = "0.2"
+chrono = { optional = true, version = "0.4", default-features = false, features = ["clock"] }
+libc = { version = "0.2", optional = true }
 md-5 = "0.10"
+
+[features]
+default = ["host"]
+# Everything that needs a full operating system; the board firmware does without.
+host = ["dep:chrono", "dep:libc"]
 
 [lints]
 workspace = true

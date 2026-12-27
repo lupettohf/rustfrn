@@ -1,4 +1,9 @@
 {
+  "Skip late sound": "Sauter le son en retard",
+  "Late means": "En retard au-delà de",
+  "Character set of the log": "Jeu de caractères du journal",
+  "Empty: UTF-8.": "Vide : UTF-8.",
+  "Senders with all details": "Émetteurs avec tous les détails",
 "The program does not answer.": "Le programme ne répond pas.",
 "Error {0}": "Erreur {0}",
 "d": "j",
@@ -470,8 +475,6 @@
 "Less delay if the server supports them.": "Moins de retard si le serveur les accepte.",
 "Tell the server this program's version": "Indiquer au serveur la version du programme",
 "Silence before a transmission": "Silence avant une émission",
-"Buffer sound before playing": "Mettre le son en tampon avant lecture",
-"Buffered time": "Durée du tampon",
 "Internet": "Internet",
 "Proxy": "Proxy",
 "HTTP": "HTTP",
@@ -593,7 +596,6 @@
 "Pauses before reconnecting": "Pauses avant reconnexion",
 "Checks of the main server": "Vérifications du serveur principal",
 "Use of the backup server": "Utilisation du serveur de secours",
-"Signs of life": "Signes de vie",
 "Timing": "Mesures de temps",
 "Commands from the command line": "Commandes de la ligne de commande",
 "Script: transmission begins or ends": "Script : début ou fin d'émission",
@@ -655,5 +657,6 @@
 "{0}: not one of the possible values.": "{0} : ne fait pas partie des valeurs possibles.",
 "There is no such token.": "Ce jeton n'existe pas.",
 "There is no such manager.": "Ce gestionnaire n'existe pas.",
-"The password could not be saved to {0}: {1}": "Impossible d'enregistrer le mot de passe dans {0} : {1}"
+"The password could not be saved to {0}: {1}": "Impossible d'enregistrer le mot de passe dans {0} : {1}",
+"{0} is not in UTF-8 and cannot be changed here.": "{0} n'est pas en UTF-8 et ne peut pas être modifié ici."
 }

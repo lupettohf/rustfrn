@@ -65,6 +65,28 @@ pub fn flag_text(f: u32) -> String {
     v.join(" ")
 }
 
+/// The flags a client asks for, for the log.
+pub fn asked_text(f: u32) -> String {
+    let mut v = vec![["FRN", "NOLIST", "COUNT", "DIFF"][(f & 3) as usize]];
+    v.retain(|n| *n != "FRN");
+    for (bit, name) in [
+        (UTF8, "UTF8"),
+        (SOUND_ACK, "SoundAck"),
+        (SHORT_FRAMES, "ShortFrames"),
+        (NO_MESSAGES, "NoMessagesFromServer"),
+        (SPEAKER_INFO, "SpeakerInfo"),
+        (TEMP_MUTE_BLOCK, "TempMuteBlock"),
+        (NET_CHANGE_INFO, "NetChangeInfo"),
+        (MOVE_CLIENT, "MoveClient"),
+        (CACHE_LIST, "CacheList"),
+    ] {
+        if f & bit != 0 {
+            v.push(name);
+        }
+    }
+    v.join(", ")
+}
+
 pub fn trim(b: &[u8]) -> &[u8] {
     let s = b.iter().position(|c| *c > 0x20).unwrap_or(b.len());
     let e = b.iter().rposition(|c| *c > 0x20).map_or(s, |i| i + 1);
@@ -216,10 +238,10 @@ pub struct Hello {
 
 #[derive(Debug, PartialEq)]
 pub enum Refusal {
-    /// Close without a reply.
-    Close(Cause),
-    /// Answer `BLOCK` with this first line.
-    Block(String),
+    /// Close without a reply; the text explains it in the log.
+    Close(Cause, String),
+    /// Answer `BLOCK` with this first line; the second text is for the log.
+    Block(String, String),
 }
 
 fn cut(b: &[u8], n: usize) -> &[u8] {
@@ -251,38 +273,51 @@ pub fn mask_password(s: &str) -> String {
 
 pub fn parse_hello(line: &[u8], cfg: &Config) -> Result<Hello, Refusal> {
     use Refusal::*;
-    let bad = Close(Cause::InvalidHandshake);
-    let Some(rest) = line.strip_prefix(b"CT:") else { return Err(bad) };
-    let t = tags(rest).map_err(Close)?;
+    let Some(rest) = line.strip_prefix(b"CT:") else {
+        return Err(Close(Cause::InvalidHandshake, String::new()));
+    };
+    let t = tags(rest).map_err(|c| {
+        let why = if c == Cause::InvalidCharacters { "Invalid characters" } else { "Duplicate tags" };
+        Close(c, format!("Client connect error: {why}"))
+    })?;
     let get = |k: &str, max: usize| tag(&t, k).map(|v| cut(v, max)).filter(|v| !v.is_empty());
     macro_rules! need {
-        ($e:expr) => {
+        ($e:expr, $k:literal, $name:literal) => {
             match $e {
                 Some(v) => v,
-                None => return Err(Close(Cause::InvalidHandshake)),
+                None => {
+                    let what = if tag(&t, $k).is_some() { "Empty" } else { "No" };
+                    return Err(Close(Cause::InvalidHandshake, format!("{what} {} ({}) field", $k, $name)));
+                }
             }
         };
     }
-    let vx = need!(get("VX", 20));
-    let email = need!(get("EA", 64));
-    let password = need!(get("PW", 100));
-    let call = need!(get("ON", 50));
-    let band = need!(get("BC", 36));
+    let vx = need!(get("VX", 20), "VX", "Client version");
+    let email = need!(get("EA", 64), "EA", "Email");
+    let password = need!(get("PW", 100), "PW", "Password");
+    let call = need!(get("ON", 50), "ON", "Callsign&OperatorName");
+    let band = need!(get("BC", 36), "BC", "Band&Channel");
     let country = need!(get("NN", 64)
-        .or(Some(cfg.default_country.as_bytes()).filter(|v| !v.is_empty())));
-    let city = need!(get("CT", 64));
+        .or(Some(cfg.default_country.as_bytes()).filter(|v| !v.is_empty())), "NN", "Country");
+    let city = need!(get("CT", 64), "CT", "City&CityPart");
     let net = need!(get("NT", 32)
-        .or(Some(cfg.default_network.as_bytes()).filter(|v| !v.is_empty())));
+        .or(Some(cfg.default_network.as_bytes()).filter(|v| !v.is_empty())), "NT", "Network/room");
     if email == b"@" {
-        return Err(Block(cfg.server_version.to_string()));
+        return Err(Block(cfg.server_version.to_string(), "Wrong value of EA (Email) field".into()));
     }
     let number = |v: &[u8]| std::str::from_utf8(v).ok()?.parse::<i64>().ok().filter(|n| *n >= 0);
-    let Some(vx) = number(vx) else { return Err(Block(cfg.server_version.to_string())) };
+    let Some(vx) = number(vx) else {
+        let why = "Wrong value of ANSI VX [ClientVersion] field".into();
+        return Err(Block(cfg.server_version.to_string(), why));
+    };
     let vx_text = vx.to_string();
     let cef = match tag(&t, "CEF") {
         Some(v) => match number(v) {
             Some(n) => (n & 0xffff) as u32,
-            None => return Err(Block(vx_text)),
+            None => {
+                let why = format!("Wrong CEF [AlterFRN Client-Server extension Flags] field: {}", excerpt(v));
+                return Err(Block(vx_text, why));
+            }
         },
         None => 0,
     };
@@ -303,14 +338,14 @@ pub fn parse_hello(line: &[u8], cfg: &Config) -> Result<Hello, Refusal> {
     let mut flags = filter_flags(cef);
     let mut net_text = None;
     if flags & UTF8 != 0 {
-        let u = tag(&t, "U8TF").ok_or(Close(Cause::WrongUnicode))?;
-        match parse_u8tf(u, client_type).map_err(Close)? {
+        let u = tag(&t, "U8TF").ok_or(Close(Cause::WrongUnicode, String::new()))?;
+        match parse_u8tf(u, client_type).map_err(|c| Close(c, String::new()))? {
             Some([mail, pass, on, bc, ds, nn, ct, nt]) => {
                 p.unicode = true;
                 p.password = pass.unwrap_or_default();
                 // The identity always comes from one place: both must agree.
                 if mail.as_deref() != Some(p.email.as_str()) {
-                    return Err(Close(Cause::WrongUnicode));
+                    return Err(Close(Cause::WrongUnicode, String::new()));
                 }
                 let country = nn.filter(|s| !s.is_empty()).unwrap_or(cfg.default_country.clone());
                 p.text = [on, bc, Some(country), ct, ds].map(Option::unwrap_or_default);
@@ -421,17 +456,17 @@ mod tests {
         assert_eq!((h.flags, h.profile.text[ON].as_str()), (9, "AAA, Jo\u{e9}"));
         // Unicode part claiming a different identity.
         let l = l.replace("1006a@b.it", "1006z@b.it");
-        assert!(matches!(parse_hello(l.as_bytes(), &cfg()), Err(Refusal::Close(Cause::WrongUnicode))));
+        assert!(matches!(parse_hello(l.as_bytes(), &cfg()), Err(Refusal::Close(Cause::WrongUnicode, _))));
         assert!(parse_hello(format!("{BASE}<CEF>9</CEF>").as_bytes(), &cfg()).is_err());
     }
     #[test]
     fn refusals() {
         let e = |a: &str, b: &str| parse_hello(BASE.replace(a, b).as_bytes(), &cfg()).unwrap_err();
-        assert_eq!(e("<PW>pass</PW>", ""), Refusal::Close(Cause::InvalidHandshake));
-        assert_eq!(e("<CL>2</CL>", "<EA>x</EA>"), Refusal::Close(Cause::InvalidHandshake));
-        assert_eq!(e("AAA", "A\x01"), Refusal::Close(Cause::InvalidCharacters));
-        assert_eq!(e("2010002", "abc"), Refusal::Block("2014004".into()));
-        assert_eq!(e("a@b.it", "@"), Refusal::Block("2014004".into()));
+        assert_eq!(e("<PW>pass</PW>", ""), Refusal::Close(Cause::InvalidHandshake, "No PW (Password) field".into()));
+        assert_eq!(e("<CL>2</CL>", "<EA>x</EA>"), Refusal::Close(Cause::InvalidHandshake, "Client connect error: Duplicate tags".into()));
+        assert_eq!(e("AAA", "A\x01"), Refusal::Close(Cause::InvalidCharacters, "Client connect error: Invalid characters".into()));
+        assert_eq!(e("2010002", "abc"), Refusal::Block("2014004".into(), "Wrong value of ANSI VX [ClientVersion] field".into()));
+        assert_eq!(e("a@b.it", "@"), Refusal::Block("2014004".into(), "Wrong value of EA (Email) field".into()));
         assert!(tags(b"<A>x</B>").is_err() && tags(b"<A").is_err() && tags(b"x").is_err());
     }
     #[test]

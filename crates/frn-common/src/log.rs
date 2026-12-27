@@ -1,4 +1,5 @@
 //! Event log: timestamped lines to stdout or an append-only file.
+use crate::charset::Charset;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -12,6 +13,8 @@ enum Out {
 
 pub struct Logger {
     out: Mutex<Out>,
+    /// Other than UTF-8.
+    charset: Option<Charset>,
     /// The last lines and the number of all lines so far.
     recent: Mutex<(u64, std::collections::VecDeque<String>)>,
 }
@@ -48,15 +51,20 @@ impl Logger {
         Ok(Self::with(Out::File(path, f)))
     }
     fn with(out: Out) -> Self {
-        Self { out: Mutex::new(out), recent: Mutex::default() }
+        Self { out: Mutex::new(out), charset: None, recent: Mutex::default() }
+    }
+    pub fn encoded(self, charset: Option<Charset>) -> Self {
+        Self { charset, ..self }
     }
     fn write(&self, line: String) {
+        let mut bytes = self.charset.as_ref().map_or_else(|| line.clone().into_bytes(), |c| c.encode(&line));
+        bytes.push(b'\n');
         {
             let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
             // A full disk must not take the service down.
             let _ = match &mut *out {
-                Out::Stdout => writeln!(std::io::stdout().lock(), "{line}"),
-                Out::File(_, f) => writeln!(f, "{line}"),
+                Out::Stdout => std::io::stdout().lock().write_all(&bytes),
+                Out::File(_, f) => f.write_all(&bytes),
             };
         }
         let mut r = self.recent.lock().unwrap_or_else(|e| e.into_inner());

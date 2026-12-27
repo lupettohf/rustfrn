@@ -174,13 +174,26 @@ impl Hub {
                 if self.rooms.len() == 1 {
                     return Err("The last room cannot be deleted.".into());
                 }
-                self.edit_rooms(|t| networks::remove(t, &name))
+                // The switches may not name a room that is gone.
+                let switches = self.switches_text()?;
+                let new = intflags::without_room(&switches, &name);
+                let answer = self.edit_rooms(|t| networks::remove(t, &name))?;
+                if intflags::entries(&new).len() != intflags::entries(&switches).len() {
+                    let p = self.cfg.intflags_file.clone();
+                    let _file = file_lock(&p);
+                    write_atomic(&p, new.as_bytes()).map_err(|e| format!("{} could not be saved: {e}", p.display()))?;
+                    self.reread_flags("")?;
+                }
+                Ok(answer)
             }
             "switches" => {
                 let t = self.switches_text()?;
                 let list: Vec<_> = intflags::entries(&t)
                     .into_iter()
-                    .map(|(who, room, flags)| json!({ "who": who, "room": room, "flags": flags }))
+                    .map(|(who, room, flags)| {
+                        let name = self.clients.values().find(|c| c.p.id == who).map(|c| &c.p.text[ON]);
+                        json!({ "who": who, "name": name, "room": room, "flags": flags })
+                    })
                     .collect();
                 Ok(json!({ "switches": list, "names": intflags::NAMES }))
             }
@@ -365,7 +378,7 @@ impl Hub {
     // ---- settings
 
     fn save_settings(&mut self, changes: &Value) -> Answer {
-        let _file = file_lock();
+        let _file = file_lock(&self.cfg.path);
         let path = self.cfg.path.clone();
         let mut ini = Ini::load(&path).map_err(|e| e.to_string())?;
         server_table().change(&mut ini, changes, self.cfg.web.allow_unsafe, &[])?;
@@ -394,7 +407,7 @@ impl Hub {
     fn room_text(&self) -> Result<String, String> {
         let p = &self.cfg.networks_file;
         let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        let t = String::from_utf8_lossy(&b).into_owned();
+        let t = utf8(b, p)?;
         // An empty file stands for the built-in rooms: write them down before
         // others are added.
         let empty = networks::parse(&t, &self.cfg)?.is_empty();
@@ -402,7 +415,7 @@ impl Hub {
     }
 
     fn edit_rooms(&mut self, edit: impl FnOnce(&str) -> String) -> Answer {
-        let _file = file_lock();
+        let _file = file_lock(&self.cfg.networks_file);
         let new = edit(&self.room_text()?);
         networks::parse(&new, &self.cfg)?;
         let p = self.cfg.networks_file.clone();
@@ -446,7 +459,7 @@ impl Hub {
     fn switches_text(&self) -> Result<String, String> {
         let p = &self.cfg.intflags_file;
         match std::fs::read(p) {
-            Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+            Ok(b) => utf8(b, p),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
             Err(e) => Err(format!("{}: {e}", p.display())),
         }
@@ -459,16 +472,26 @@ impl Hub {
             return Err("There is no such room.".into());
         }
         let flags = a["flags"].as_str().unwrap_or("").trim();
-        if !flags.is_empty() && intflags::parse_flags(flags).is_none() || flags.chars().any(char::is_control) {
+        let plain = flags.chars().all(|c| c.is_ascii_alphanumeric() || "!, ".contains(c));
+        if !plain || !flags.is_empty() && intflags::parse_flags(flags).is_none() {
             return Err("Unknown switch.".into());
         }
-        let _file = file_lock();
+        let _file = file_lock(&self.cfg.intflags_file);
         let new = intflags::change(&self.switches_text()?, &who, room, flags);
         let p = self.cfg.intflags_file.clone();
+        let old = self.switches_text()?;
         write_atomic(&p, new.as_bytes()).map_err(|e| format!("{} could not be saved: {e}", p.display()))?;
-        self.reread_flags("")?;
+        if let Err(e) = self.reread_flags("") {
+            let _ = write_atomic(&p, old.as_bytes());
+            return Err(e);
+        }
         Ok(json!({}))
     }
+}
+
+/// Writing back a text that was not understood would damage it.
+fn utf8(b: Vec<u8>, file: &std::path::Path) -> Result<String, String> {
+    String::from_utf8(b).map_err(|_| format!("{} is not in UTF-8 and cannot be changed here.", file.display()))
 }
 
 #[cfg(test)]

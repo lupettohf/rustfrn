@@ -240,7 +240,7 @@ fn dispatch(exe: &str, args: &[String]) -> Result<Outcome, Usage> {
     let mut a: Vec<String> = rest[..n].to_vec();
     for (k, v) in kinds.chars().zip(&mut a) {
         if k == 't' {
-            *v = parse_time(v).filter(|t| *t > 0).ok_or(Usage("Invalid time".into()))?.to_string();
+            *v = parse_time(v).filter(|t| *t > 0 || cmd != "blocktemp").ok_or(Usage("Invalid time".into()))?.to_string();
         }
     }
     let path = config_path(rest.get(n), o.config.as_ref())?;
@@ -277,7 +277,9 @@ fn dispatch(exe: &str, args: &[String]) -> Result<Outcome, Usage> {
     if let Some(mode) = mode {
         return Ok(Outcome::Start(StartRequest { mode, config: path, pid_file: !o.no_pid }));
     }
-    let cfg = match Config::load(&path) {
+    // Testing the radio's wires must work before everything else is set up.
+    let load = if cmd == "checkinput" { Config::load_devices } else { Config::load };
+    let cfg = match load(&path) {
         Ok(c) => c,
         Err(e) => return Ok(fail(2, e)),
     };
@@ -297,6 +299,7 @@ fn edit(cmd: &str, a: &[String], path: &Path) -> Option<Outcome> {
     if !known.contains(&cmd) {
         return None;
     }
+    let _file = frn_common::fsutil::lock_folder(path);
     let mut ini = match Ini::load(path) {
         Ok(i) => i,
         Err(e) => {
@@ -498,8 +501,12 @@ fn levels(cmd: &str, cfg: &Config, width: usize) -> Outcome {
 fn check_input(spec: &str, cfg: &Config) -> Outcome {
     let mut w = match Wire::parse(spec, "COS", false, cfg.base_dir()) {
         Ok(w) => w,
-        Err(e) => return fail(2, e),
+        Err(e) => return fail(3, format!("RADIO: Invalid radio interface configuration: \"{spec}\": {e}")),
     };
+    w.get();
+    if let Some(e) = w.error.take() {
+        return fail(3, format!("RADIO: {e}"));
+    }
     let name = spec.split(':').nth(2).filter(|s| !s.is_empty()).unwrap_or(spec.split(':').next().unwrap_or("")).to_owned();
     listen(cfg, |_, e| {
         if let audio::Event::Captured(b) = e {

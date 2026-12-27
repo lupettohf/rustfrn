@@ -186,7 +186,7 @@ const serverPage = {
             h('td', null, m.up ? h('button.plain', { type: 'button', onclick: () => act(() => call('manager', { index: m.index }), tr('Connecting anew')) }, tr('Reconnect')) : null))),
           tr('None: every password is accepted.'))),
         h('section.panel', { 'aria-label': tr('Client switches') }, h('div.bar', null, h('h2', null, tr('Client switches')), h('button', { type: 'button', onclick: () => editSwitch(s) }, tr('Add…'))),
-          table([tr('Client'), tr('Room'), tr('Switches'), ''], (switches?.switches || []).map((w) => h('tr', null, h('td', null, w.who), h('td', null, w.room === '*' ? tr('All') : w.room), h('td', null, h('code', null, w.flags)),
+          table([tr('Client'), tr('Room'), tr('Switches'), ''], (switches?.switches || []).map((w) => h('tr', null, h('td.any', null, w.name ? h('div.call', null, w.name) : null, h('div', { class: w.name ? 'soft small' : null }, w.who)), h('td', null, w.room === '*' ? tr('All') : w.room), h('td.any', null, h('code', null, w.flags.split(',').join(', '))),
             h('td', null, h('button.plain', { type: 'button', onclick: () => saveSwitch({ ...w, flags: '' }, tr('Removed')) }, tr('Remove'))))),
           tr('None.')))),
       h('section.panel.pad.stack', { 'aria-label': tr('Facts') }, h('dl.facts', null, [

@@ -16,8 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Sound that has not arrived for this long means the speaker has finished.
-const RX_GAP: Duration = Duration::from_millis(600);
+/// The server tells when a speaker has finished; a stall of the network does
+/// not end an over. This is only for a server that never tells.
+const RX_GAP: Duration = Duration::from_secs(10);
 const MAX_JOBS: usize = 50;
 /// After `PttMaxTime` the server must be quiet for this long.
 const PTT_REST: Duration = Duration::from_secs(10);
@@ -87,8 +88,10 @@ struct Rx {
     chain: Chain,
     who: Person,
     ended: bool,
-    /// Enough has been buffered to start playing.
-    flowing: bool,
+    /// Time covered by the sound received or skipped so far, for `RxAlign`.
+    covered: Duration,
+    /// Late blocks still to be skipped.
+    skip: u32,
     last: Instant,
     started: Instant,
     blocks: u32,
@@ -127,6 +130,8 @@ pub struct Voice {
     /// Since when the transmitter is on without a pause of a second.
     keyed: Option<Instant>,
     released: Option<Instant>,
+    /// Since when the sound card owes us an answer.
+    asked: Option<Instant>,
     /// The transmitter was on for too long: last sound since then.
     overrun: Option<Instant>,
 }
@@ -151,6 +156,7 @@ impl Voice {
             level: 0.0,
             keyed: None,
             released: None,
+            asked: None,
             overrun: None,
         }
     }
@@ -177,9 +183,9 @@ impl Voice {
         let since = self.tx.as_ref().map(|t| t.started).or(self.rx.as_ref().map(|r| r.started));
         since.map(|t| t.elapsed().as_secs())
     }
-    /// Sound waiting to be sent or played.
-    pub fn buffered_ms(&self) -> usize {
-        40 * (self.tx.as_ref().map_or(0, |t| t.queue.len()) + self.rx.as_ref().map_or(0, |r| r.queue.len()))
+    /// Blocks of sound waiting to be sent or played.
+    pub fn buffered(&self) -> usize {
+        self.tx.as_ref().map_or(0, |t| t.queue.len()) + self.rx.as_ref().map_or(0, |r| r.queue.len())
     }
     /// Nothing is going on in either direction.
     pub fn idle(&self) -> bool {
@@ -196,12 +202,14 @@ impl Core {
         match e {
             audio::Event::Captured(b) => self.captured(&b),
             audio::Event::Need(id) => {
+                self.voice.asked = None;
                 if let Some(p) = self.voice.play.as_mut().filter(|p| p.id == id) {
                     p.starved = false;
                     self.feed();
                 }
             }
             audio::Event::Drained(id) => {
+                self.voice.asked = None;
                 if self.voice.play.as_ref().is_some_and(|p| p.id == id) {
                     self.play_ended();
                 }
@@ -427,7 +435,7 @@ impl Core {
             return self.queue_sound(Sound::Reject);
         }
         if self.cfg.system.log.tx {
-            self.log.log(&format!("TX is stopped{}", self.timing(t.started, t.blocks)));
+            self.log.log(&format!("TX is stopped{}", self.timing(t.started.elapsed(), t.blocks)));
         }
         self.tx_closed(t);
         let empty = self.net.list_mode() != flag::NOLIST
@@ -451,7 +459,7 @@ impl Core {
     fn tx_broken(&mut self, text: &str, sound: Sound) {
         let Some(t) = self.voice.tx.take() else { return };
         if self.cfg.system.log.tx && !text.is_empty() {
-            self.log.log(&format!("{text}{}", if t.approved { self.timing(t.started, t.blocks) } else { String::new() }));
+            self.log.log(&format!("{text}{}", if t.approved { self.timing(t.started.elapsed(), t.blocks) } else { String::new() }));
         }
         self.tx_closed(t);
         if self.voice.carrier.on {
@@ -510,10 +518,24 @@ impl Core {
             self.rx_start(who);
         }
         let limit = blocks_of(self.cfg.audio.buffer_limit);
-        let align = blocks_of(self.cfg.server.rx_align.unwrap_or(0));
+        let align = self.cfg.server.rx_align.map(Duration::from_millis);
+        let mut skipped = None;
         let Some(r) = &mut self.voice.rx else { return };
         r.last = Instant::now();
         r.ended = false;
+        let late = r.started.elapsed().saturating_sub(r.covered);
+        if r.skip == 0 && align.is_some_and(|a| late >= a) {
+            r.skip = (late.as_millis() / 40) as u32;
+            r.covered += Duration::from_millis(40) * r.skip;
+            skipped = Some(r.skip * 40);
+        }
+        let skip = r.skip > 0;
+        let blocks = (data.len() / SHORT) as u32;
+        if skip {
+            r.skip = r.skip.saturating_sub(blocks);
+        } else {
+            r.covered += Duration::from_millis(40) * blocks;
+        }
         for c in data.chunks_exact(SHORT) {
             let Ok(c) = c.try_into() else { continue };
             let pcm = r.dec.decode_block(c);
@@ -522,7 +544,9 @@ impl Core {
             if let Some(rec) = &mut r.rec {
                 let _ = rec.write(&b);
             }
-            r.queue.push_back(b);
+            if !skip {
+                r.queue.push_back(b);
+            }
             r.blocks += 1;
         }
         let over = r.queue.len().saturating_sub(limit);
@@ -530,7 +554,6 @@ impl Core {
             let drop = over.next_multiple_of(5).min(r.queue.len());
             r.queue.drain(..drop);
         }
-        r.flowing |= r.queue.len() >= align;
         if r.rec.as_ref().is_some_and(Recording::full) {
             let (old, who) = (r.rec.take(), r.who.clone());
             self.finish_recording(old, 'S', &who);
@@ -538,6 +561,9 @@ impl Core {
             if let Some(r) = &mut self.voice.rx {
                 r.rec = rec;
             }
+        }
+        if let Some(ms) = skipped {
+            self.log.log(&format!("PROTO: RX time align: skipped audio: {ms}"));
         }
         if over > 0 && self.cfg.system.log.audio_errors {
             self.log.log(&format!("Skipped play audio: {}", over.next_multiple_of(5) * 40));
@@ -554,7 +580,7 @@ impl Core {
             self.voice.play = None;
         }
         if self.cfg.system.log.rx {
-            self.log.log(&format!("RX is started: {}", who.log_fields(self.cfg.system.rx_delimiter)));
+            self.log.log(&format!("RX is started: {}", self.shown(&who)));
         }
         self.hook("RXSTART", &who, 0);
         let c = &self.cfg.recorder;
@@ -565,7 +591,8 @@ impl Core {
             chain: Chain::new(&self.cfg.audio.output),
             who,
             ended: false,
-            flowing: false,
+            covered: Duration::ZERO,
+            skip: 0,
             last: now,
             started: now,
             blocks: 0,
@@ -581,7 +608,7 @@ impl Core {
     fn rx_finished(&mut self) {
         let Some(r) = self.voice.rx.take() else { return };
         if self.cfg.system.log.rx {
-            self.log.log(&format!("RX is stopped{}", self.timing(r.started, r.blocks)));
+            self.log.log(&format!("RX is stopped{}", self.timing(r.last - r.started, r.blocks)));
         }
         if u64::from(r.blocks) * 40 >= self.cfg.informer.silence_time {
             self.voice.last_activity = Instant::now();
@@ -632,6 +659,7 @@ impl Core {
             self.set_wires(|w| w.ptt_on = true);
         }
         self.voice.keyed.get_or_insert_with(Instant::now);
+        self.voice.asked = Some(Instant::now());
         self.audio.send(Cmd::Play(id));
     }
 
@@ -690,9 +718,7 @@ impl Core {
                 p.had_voice = true;
                 letter = 'R';
                 let over = r.ended || r.last.elapsed() > RX_GAP;
-                if r.flowing || over {
-                    out.extend(r.queue.drain(..n.min(r.queue.len())));
-                }
+                out.extend(r.queue.drain(..n.min(r.queue.len())));
                 if out.is_empty() {
                     if over {
                         self.rx_finished();
@@ -709,10 +735,12 @@ impl Core {
                 continue;
             } else {
                 p.finishing = true;
+                self.voice.asked = Some(Instant::now());
                 self.audio.send(Cmd::Finish);
                 return;
             }
             self.amplitude.send(letter, out.iter().map(|b| peak(b)).fold(0.0, f32::max));
+            self.voice.asked = Some(Instant::now());
             self.audio.send(Cmd::Blocks(out));
             return;
         }
@@ -794,8 +822,23 @@ impl Core {
         self.play_ended();
     }
 
+    /// The sound card thread can hang inside the system. Nobody else would
+    /// switch the transmitter off then.
+    fn watch_audio(&mut self, now: Instant) {
+        let a = &self.cfg.audio;
+        let limit = Duration::from_secs(a.dead_timeout + 1) + audio::DRAIN_LIMIT + Duration::from_millis(a.out_delay.max(0) as u64);
+        if self.voice.play.is_none() || self.voice.asked.is_none_or(|t| now - t < limit) {
+            return;
+        }
+        self.voice.asked = None;
+        self.set_wires(|w| w.ptt_on = false);
+        self.audio_event(audio::Event::Dead);
+        self.restart_audio();
+    }
+
     pub fn voice_tick(&mut self, now: Instant) {
         self.limit_ptt(now);
+        self.watch_audio(now);
         self.tx_tick(now);
         if self.voice.rx.as_ref().is_some_and(|r| r.last.elapsed() > RX_GAP) {
             self.poke();
@@ -913,11 +956,11 @@ impl Core {
     }
 
     /// Sending rate, share of time and length, like the original's LogTiming.
-    fn timing(&self, started: Instant, blocks: u32) -> String {
+    fn timing(&self, time: Duration, blocks: u32) -> String {
         if !self.cfg.system.log.timing {
             return String::new();
         }
-        format!(": PT={:.3}; ST={:.2}", started.elapsed().as_secs_f32(), blocks as f32 * 0.04)
+        format!(": PT={:.3}; ST={:.2}", time.as_secs_f32(), blocks as f32 * 0.04)
     }
 
     fn new_recording(&self, side: char) -> Option<Recording> {

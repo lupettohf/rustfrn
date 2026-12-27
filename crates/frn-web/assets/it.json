@@ -1,4 +1,9 @@
 {
+  "Skip late sound": "Salta l’audio in ritardo",
+  "Late means": "In ritardo oltre",
+  "Character set of the log": "Set di caratteri del registro",
+  "Empty: UTF-8.": "Vuoto: UTF-8.",
+  "Senders with all details": "Mittenti con tutti i dettagli",
 "The program does not answer.": "Il programma non risponde.",
 "Error {0}": "Errore {0}",
 "d": "g",
@@ -470,8 +475,6 @@
 "Less delay if the server supports them.": "Meno ritardo se il server li supporta.",
 "Tell the server this program's version": "Comunica al server la versione del programma",
 "Silence before a transmission": "Silenzio prima di una trasmissione",
-"Buffer sound before playing": "Accumula l'audio prima di riprodurlo",
-"Buffered time": "Tempo accumulato",
 "Internet": "Internet",
 "Proxy": "Proxy",
 "HTTP": "HTTP",
@@ -593,7 +596,6 @@
 "Pauses before reconnecting": "Pause prima di riconnettere",
 "Checks of the main server": "Controlli del server principale",
 "Use of the backup server": "Uso del server di riserva",
-"Signs of life": "Segni di vita",
 "Timing": "Tempi",
 "Commands from the command line": "Comandi dalla riga di comando",
 "Script: transmission begins or ends": "Script: inizio o fine di una trasmissione",
@@ -655,5 +657,6 @@
 "{0}: not one of the possible values.": "{0}: non è uno dei valori possibili.",
 "There is no such token.": "Questo token non esiste.",
 "There is no such manager.": "Questo manager non esiste.",
-"The password could not be saved to {0}: {1}": "Impossibile salvare la password in {0}: {1}"
+"The password could not be saved to {0}: {1}": "Impossibile salvare la password in {0}: {1}",
+"{0} is not in UTF-8 and cannot be changed here.": "{0} non è in UTF-8 e non può essere modificato qui."
 }

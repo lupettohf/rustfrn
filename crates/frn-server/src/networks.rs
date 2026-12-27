@@ -41,6 +41,8 @@ pub struct RoomConfig {
     pub charset: Option<Charset>,
     pub access_info: AccessInfoMode,
     pub managers_mask: u8,
+    /// All managers it could use are off, which deserves a warning.
+    pub no_manager: bool,
     pub hidden: bool,
     pub opts: RoomDefaults,
     pub parrot: Parrot,
@@ -57,6 +59,7 @@ impl RoomConfig {
             charset: cfg.charset.clone(),
             access_info: AccessInfoMode::Original,
             managers_mask: 15,
+            no_manager: false,
             hidden: false,
             opts: cfg.room.clone(),
             parrot: Parrot::default(),
@@ -311,7 +314,8 @@ pub fn parse(text: &str, cfg: &Config) -> Result<Vec<RoomConfig>, String> {
                 }
             }
         }
-        if cfg.managers.is_empty() {
+        if !cfg.managers.iter().any(|m| room.managers_mask & 1 << m.index != 0) {
+            room.no_manager = !cfg.managers.is_empty() && room.opts.manager_mode != ManagerMode::Standalone;
             room.opts.manager_mode = ManagerMode::Standalone;
         }
         rooms.push(room);

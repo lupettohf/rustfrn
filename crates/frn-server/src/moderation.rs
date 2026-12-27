@@ -68,7 +68,7 @@ impl Hub {
         }
         let Some(i) = self.ri(c.room) else { return Ok(()) };
         let room = self.rooms[i].cfg.name.clone();
-        let by = Actor { call: c.p.text[ON].clone(), role: c.role, id: c.p.id.clone() };
+        let by = Actor { call: c.p.text[ON].clone(), role: c.role, id: c.p.id.clone(), unicode: c.p.unicode };
         let (utf8, temp, unicode) = (c.has(UTF8), c.has(TEMP_MUTE_BLOCK), c.p.unicode);
         let on = matches!(cmd, b"MC" | b"BC" | b"AA" | b"AT" | b"ETX");
         match cmd {
@@ -179,7 +179,7 @@ impl Hub {
             File::Mutes => want::MUTES,
             File::Blocks => want::BLOCKS,
             File::Rights => want::RIGHTS,
-            File::Modes => want::MODES,
+            File::Modes => want::MODES | want::RIGHTS,
             File::Notices => want::NOTICE,
         };
         self.rooms[i].dirty = true;
@@ -195,6 +195,16 @@ impl Hub {
     fn log_action(&self, room: &str, what: &str, target: &str, by: &Actor) {
         let enabled = self.find_room(room).is_some_and(|i| self.rooms[i].cfg.opts.log_admin);
         if enabled {
+            // Same line as the original where it writes one.
+            if let Some(c) = self.online_id(room, target).filter(|_| what == "ADDED_INTO_ADMINS") {
+                let role = ["CLIENT", "ADMIN", "NETOWNER", "SERVOWNER"][usize::from(by.role.min(3))];
+                let mail = match by.role {
+                    OWNER => self.cfg.owner_email.clone(),
+                    _ => self.online_id(room, &by.id).map(|c| c.p.email.clone()).unwrap_or_default(),
+                };
+                let who = format!("by={role} byCall=`{}` byEMail=`{mail}`", by.call);
+                return self.log_client(c, &format!("{what}: {who}  {}", self.attrs(c)));
+            }
             self.log.log(&format!("Net=`{room}` {what} `{target}`: by=`{}` byCall=`{}`", by.id, by.call));
         }
     }
@@ -300,26 +310,32 @@ impl Hub {
 
     fn may_lift(&self, s: &Sanction, by: &Actor) -> bool {
         let o = self.find_room(&s.room).map(|i| &self.rooms[i].cfg.opts);
-        let level = o.is_some_and(|o| o.level_mute_block) && by.role < s.by_role;
-        let exact = o.is_some_and(|o| o.exact_mute_block) && by.id != s.by_id && by.role < OWNER;
-        !level && !exact
+        let (level, exact) = o.map_or((false, false), |o| (o.level_mute_block, o.exact_mute_block));
+        if level && by.role < s.by_role {
+            return false;
+        }
+        // Together with levels, a higher role may always lift.
+        !exact || by.id == s.by_id || level && by.role > s.by_role
     }
 
     fn put_sanction(&mut self, f: File, room: &str, id: &str, on: bool, secs: Option<i64>, by: &Actor) -> bool {
-        let who = person_or_unknown(self.online_id(room, id));
+        let target = self.online_id(room, id);
+        let (online, who) = (target.is_some(), person_or_unknown(target));
         let list = if f == File::Mutes { &self.mutes } else { &self.blocks };
         let old = list.iter().position(|s| s.room == room && s.id == id);
-        if old.is_some_and(|n| !self.may_lift(&list[n], by)) || old.is_none() && !on {
+        // Nobody can shorten the sanction of somebody present by repeating it.
+        let allowed = match old {
+            Some(_) if on => !online,
+            Some(n) => self.may_lift(&list[n], by),
+            None => on,
+        };
+        if !allowed {
             return false;
         }
         let list = if f == File::Mutes { &mut self.mutes } else { &mut self.blocks };
-        let who = match old {
-            Some(n) => {
-                let o = list.remove(n);
-                if who.callsign.is_empty() { o.who } else { who }
-            }
-            None => who,
-        };
+        if let Some(n) = old {
+            list.remove(n);
+        }
         if on && list.iter().filter(|s| s.room == room).count() >= MAX_ENTRIES {
             return false;
         }
@@ -330,6 +346,7 @@ impl Hub {
                 who,
                 created: now_unix(),
                 by_call: by.call.clone(),
+                by_unicode: by.unicode,
                 by_role: by.role,
                 by_id: by.id.clone(),
                 duration: secs,

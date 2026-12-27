@@ -209,7 +209,7 @@ impl Hub {
             // Idle time does not accumulate as credit.
             c.media_ms = 0;
             c.media_since = Instant::now();
-        } else if c.media_ms - real > self.cfg.activity_timeout as u64 * 1000 + 3000 {
+        } else if c.media_ms - real > self.cfg.activity_timeout as u64 * 1000 + 4100 {
             return self.drop_client(cid, Cause::TxTooFast, "");
         }
         if !c.online() || c.fake_tx || short && !c.has(SHORT_FRAMES) {

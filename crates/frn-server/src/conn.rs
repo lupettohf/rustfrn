@@ -1,4 +1,5 @@
 //! Sockets: listeners and the reader/writer pair of every client.
+use frn_common::log::Logger;
 use crate::{cause::Cause, proto::{LONG, MAX_LINE, SHORT}};
 use bytes::Bytes;
 use frn_common::value::IpVersion;
@@ -293,13 +294,16 @@ async fn write_loop(mut w: OwnedWriteHalf, mut rx: mpsc::UnboundedReceiver<Bytes
 }
 
 /// Serves the local command channel.
-pub async fn accept_commands(l: TcpListener, hub: mpsc::Sender<Event>) {
+pub async fn accept_commands(l: TcpListener, hub: mpsc::Sender<Event>, log: Option<Arc<Logger>>) {
     let slots = Arc::new(Semaphore::new(16));
     loop {
-        let Ok((s, _)) = l.accept().await else {
+        let Ok((s, from)) = l.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
+        if let Some(log) = &log {
+            log.log(&format!("Command: {} {} CONNECT", from.ip(), from.port()));
+        }
         let (hub, slots) = (hub.clone(), slots.clone());
         tokio::spawn(async move {
             let Ok(_slot) = slots.try_acquire() else { return };

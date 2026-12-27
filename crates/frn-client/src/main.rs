@@ -92,7 +92,7 @@ fn start(r: &StartRequest) -> i32 {
     }
     let log = if r.mode == Mode::Debug { Ok(Logger::stdout()) } else { Logger::file(sys.log_file.clone()) };
     let log = match log {
-        Ok(l) => Arc::new(l),
+        Ok(l) => Arc::new(l.encoded(sys.charset.clone())),
         Err(e) => return fail(6, &format!("Log file \"{}\": {e}", sys.log_file.display())),
     };
     let mut pid_lock = None;

@@ -286,8 +286,12 @@ fn sanction_item(s: &Sanction, utf8: bool, cs: &Charset) -> Vec<u8> {
     let mut o = Vec::new();
     if utf8 {
         o.extend(format!("{}{}", u8::from(p.unicode), p.client_type).bytes());
+        o.push(b'9');
+        put_str(&mut o, &cs.encode(&s.by_call));
+        if p.unicode && s.by_unicode {
+            packed_fields(&mut o, &[(b'A', &s.by_call)]);
+        }
         packed_fields(&mut o, &[
-            (b'9', &s.by_call),
             (b'5', &p.country),
             (b'6', &p.city),
             (b'3', &p.band),

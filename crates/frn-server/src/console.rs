@@ -85,7 +85,7 @@ fn title(f: File) -> &'static str {
 
 impl Hub {
     pub fn owner_actor(&self) -> Actor {
-        Actor { call: self.owner_call.clone(), role: OWNER, id: make_id(self.cfg.owner_email.as_bytes()) }
+        Actor { call: self.owner_call.clone(), role: OWNER, id: make_id(self.cfg.owner_email.as_bytes()), unicode: self.owner_unicode }
     }
 
     /// Answers one request; `None` closes the connection.
@@ -449,7 +449,7 @@ impl Hub {
         };
         self.flag_edits.insert((self.rooms[i].cfg.name.clone(), id), new);
         if let Some(c) = self.clients.get_mut(&cid) {
-            c.int_flags = new;
+            c.set_int_flags(new);
             c.list_synced = false;
         }
         OK
@@ -563,33 +563,54 @@ impl Hub {
         let file = if path.is_empty() { self.cfg.intflags_file.clone() } else { path.into() };
         let text = crate::store::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let rooms = RoomNames(&self.rooms);
-        self.flags = IntFlags::parse(&String::from_utf8_lossy(&text), |n| rooms.canonical(n))
+        let flags = IntFlags::parse(&String::from_utf8_lossy(&text), |n| rooms.canonical(n))
             .map_err(|e| format!("{}: {e}", file.display()))?;
-        self.flag_edits.clear();
         self.log.log(&if path.is_empty() {
             format!("Reread default internal flags file: {}", file.display())
         } else {
             format!("Reread internal flags from the file: {path}")
         });
+        self.use_flags(flags);
+        Ok(())
+    }
+
+    fn use_flags(&mut self, flags: IntFlags) {
+        self.flags = flags;
+        self.flag_edits.clear();
         for cid in self.clients.keys().copied().collect::<Vec<_>>() {
             let c = &self.clients[&cid];
             let Some(i) = self.ri(c.room) else { continue };
             let new = self.flags.get(&self.rooms[i].cfg.name, &c.p.id);
-            if let Some(c) = self.clients.get_mut(&cid).filter(|c| c.int_flags != new) {
-                c.int_flags = new;
-                c.list_synced = false;
+            if let Some(c) = self.clients.get_mut(&cid) {
+                let old = c.int_flags;
+                c.set_int_flags(new);
+                if c.int_flags != old {
+                    c.list_synced = false;
+                }
             }
         }
-        Ok(())
     }
 
-    /// The file is optional, so it is no error if it does not exist.
+    /// The file is optional, so it is no error if it does not exist. A wrong
+    /// line must not switch off all the others.
     fn read_default_flags(&mut self) {
-        if self.cfg.intflags_file.exists() {
-            if let Err(e) = self.reread_flags("") {
-                self.log.error(&format!("Internal flags: {e}"));
-            }
+        let file = self.cfg.intflags_file.clone();
+        if !file.exists() {
+            let why = "No such file or directory";
+            return self.log.error(&format!("Read internal flags: error [2] of opening file \"{}\": {why}", file.display()));
         }
+        if self.reread_flags("").is_ok() {
+            return;
+        }
+        let error = |e: &str| self.log.error(&format!("Internal flags: {}: {e}", file.display()));
+        let text = match crate::store::read(&file) {
+            Ok(t) => t,
+            Err(e) => return error(&e.to_string()),
+        };
+        let rooms = RoomNames(&self.rooms);
+        let (flags, errors) = IntFlags::parse_usable(&String::from_utf8_lossy(&text), |n| rooms.canonical(n));
+        errors.iter().for_each(|e| error(e));
+        self.use_flags(flags);
     }
 
     /// Reads everything at start. Problems are logged, never fatal.
@@ -615,7 +636,7 @@ impl Hub {
             }
         }
         let cs = self.cfg.charset.clone().unwrap_or_else(Charset::utf8);
-        self.owner_call = load_owner(&self.cfg.owner_file, &cs).unwrap_or_default();
+        (self.owner_call, self.owner_unicode) = load_owner(&self.cfg.owner_file, &cs).unwrap_or_default();
         self.read_default_flags();
     }
 

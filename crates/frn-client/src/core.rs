@@ -135,6 +135,7 @@ pub struct Core {
     pub cos_enabled: bool,
     pub audio: Audio,
     pub audio_gen: u64,
+    old_audio: Vec<std::sync::Weak<()>>,
     pub amplitude: Amplitude,
     listeners: Listeners,
     pub dtmf: Matcher,
@@ -186,6 +187,7 @@ impl Core {
             started: Instant::now(),
             exit: None,
             audio_gen: 1,
+            old_audio: Vec::new(),
             cfg,
             log,
             tx,
@@ -540,9 +542,7 @@ impl Core {
         let new = Arc::new(new);
         self.cfg = new.clone();
         if new.audio != old.audio || new.radio.ptt != old.radio.ptt {
-            self.stop_voice();
-            self.audio_gen += 1;
-            self.audio = start_audio(&new, &self.wires, &self.tx, self.audio_gen);
+            self.restart_audio();
         }
         if new.radio != old.radio || new.audio != old.audio {
             self.dtmf = matcher(&new);
@@ -570,6 +570,18 @@ impl Core {
             }
         }
         Ok(())
+    }
+
+    pub fn restart_audio(&mut self) {
+        self.stop_voice();
+        self.audio_gen += 1;
+        let new = start_audio(&self.cfg, &self.wires, &self.tx, self.audio_gen);
+        self.old_audio.push(std::mem::replace(&mut self.audio, new).alive);
+        self.old_audio.retain(|a| a.strong_count() > 0);
+        // Threads that hang in the system cannot be stopped one by one.
+        if self.old_audio.len() > 10 {
+            self.exit = Some(("Audio is not responding".into(), 101));
+        }
     }
 
     /// Logs a new client list, in as much detail as configured.

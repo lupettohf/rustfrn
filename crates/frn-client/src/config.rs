@@ -148,7 +148,6 @@ pub struct System {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogSwitches {
-    pub keepalive: bool,
     pub timing: bool,
     pub ptt: bool,
     pub channel_commands: bool,
@@ -156,6 +155,8 @@ pub struct LogSwitches {
     pub external_sound: bool,
     pub carrier: bool,
     pub rx: bool,
+    /// All fields of a person, not only callsign and city.
+    pub rx_long: bool,
     pub tx: bool,
     pub backup_mode: bool,
     pub check_server: bool,
@@ -338,6 +339,13 @@ pub struct Config {
 }
 
 /// Case-insensitive prefix match against a list of names, or their index.
+/// The value of the first name that starts with `v`, which must have at least
+/// the given length. The original accepts abbreviations the same way.
+fn pick<T: Copy>(v: &str, names: &[(&str, usize, T)]) -> Option<T> {
+    let up = v.trim().to_ascii_uppercase();
+    names.iter().find(|(n, min, _)| up.len() >= *min && n.starts_with(&up)).map(|n| n.2)
+}
+
 fn choice(v: &str, names: &[&str]) -> Option<usize> {
     let up = v.trim().to_ascii_uppercase();
     if up.is_empty() {
@@ -433,6 +441,28 @@ impl Config {
         Self::from_ini(&ini, path)
     }
 
+    /// Reads only what matters to sound and wires; the rest may be missing.
+    pub fn load_devices(path: &Path) -> Result<Self, String> {
+        let mut ini = Ini::load(path).map_err(|e| e.to_string())?;
+        let needed = [
+            ("Auth", "CharsetName", "UTF-8"),
+            ("Auth", "Callsign", "-"),
+            ("Auth", "City", "-"),
+            ("Auth", "Country", "-"),
+            ("Auth", "EMailAddress", "-"),
+            ("Auth", "Password", "-"),
+            ("Auth", "BandChannel", "-"),
+            ("Server", "ServerAddress", "-"),
+            ("Server", "ServerPort", "1"),
+            ("Server", "BackupServerMode", "None"),
+            ("Internet", "ProxyType", "None"),
+        ];
+        for (section, key, value) in needed {
+            ini.set(section, key, value)?;
+        }
+        Self::from_ini(&ini, path)
+    }
+
     pub fn from_ini(ini: &Ini, path: &Path) -> Result<Self, String> {
         let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
         let path = cwd.join(path);
@@ -456,7 +486,7 @@ impl Config {
             hours: Hours::read(&section("Hours"), &write_dir),
             informer: Informer::read(&section("Informer"), &write_dir),
             recorder: Recorder::read(&section("Recorder")),
-            system: System::read(&system, &cwd, write_dir),
+            system: System::read(&system, &cwd, write_dir)?,
             path,
         })
     }
@@ -479,20 +509,22 @@ impl Auth {
                 .map(str::to_owned)
                 .ok_or(format!("Config: Effective [Auth].{k}: {what} is empty or wrong: \"\""))
         };
+        let types = [("CROSSLINK", 1, 0), ("CL", 1, 0), ("PCONLY", 1, 2), ("GATEWAY", 1, 1), ("GW", 1, 1)];
+        let client_type = pick(&r.text("ClientType"), &types).unwrap_or(1);
         let auth = Auth {
             callsign: join(", ", &r.text("Callsign"), &r.text("OperatorName")),
             city: join(" - ", &r.text("City"), &r.text("CityPart")),
             country: need("Country", "Country")?,
             email: need("EMailAddress", "E-mail address")?,
             password: need("Password", "static password")?,
-            band: need("BandChannel", "Band & Channel")?,
+            band: match client_type {
+                0 => "Crosslink".into(),
+                2 => "PC Only".into(),
+                _ => need("BandChannel", "Band & Channel")?,
+            },
             dynamic_password: r.text("DynamicPassword"),
             description: r.text("Description"),
-            client_type: match r.text("ClientType").to_ascii_uppercase().as_str() {
-                "CROSSLINK" | "CL" => 0,
-                "PCONLY" | "PC" => 2,
-                _ => 1,
-            },
+            client_type,
             charset,
         };
         if auth.callsign.is_empty() {
@@ -511,14 +543,16 @@ impl Auth {
 
 impl Internet {
     fn read(r: &R) -> Result<Self, String> {
-        let kind = r.text("ProxyType").to_ascii_uppercase();
-        let proxy = match kind.as_str() {
-            "HTTP" | "H" => Some(ProxyType::Http),
-            "SOCKS4" | "S4" => Some(ProxyType::Socks4),
-            "SOCKS5" | "S5" => Some(ProxyType::Socks5),
-            "SYSTEM" | "SYS" => Some(ProxyType::None),
-            _ => None,
-        };
+        let kinds = [
+            ("NONE", 1, None),
+            ("SYSTEM", 2, Some(ProxyType::None)),
+            ("HTTP", 1, Some(ProxyType::Http)),
+            ("SOCKS4", 6, Some(ProxyType::Socks4)),
+            ("S4", 2, Some(ProxyType::Socks4)),
+            ("SOCKS5", 6, Some(ProxyType::Socks5)),
+            ("S5", 2, Some(ProxyType::Socks5)),
+        ];
+        let proxy = pick(&r.text("ProxyType"), &kinds).flatten();
         let connect_timeout = r.pos("ProxyConnectTimeout", 5, 1, 20);
         let proxy = match proxy {
             None => None,
@@ -559,9 +593,21 @@ impl Server {
             network: r.text("Network"),
             use_proxy: r.bool("MainServerUseProxy", true),
         };
+        let modes = [("YES", 1, BackupMode::Yes), ("NONE", 1, BackupMode::None), ("FORCED", 1, BackupMode::Forced)];
+        let backup_mode = pick(&r.text("BackupServerMode"), &modes).unwrap_or(BackupMode::Yes);
+        let port = r.get("ForcedBackupServerPort").and_then(parse_port);
+        if matches!(backup_mode, BackupMode::Forced) {
+            let e = |k: &str, what: &str| Err(format!("Config: [Server].ForcedBackupServer{k}: Forced backup server {what} is not defined"));
+            if r.get("ForcedBackupServerAddress").is_none() {
+                return e("Address", "address");
+            }
+            if port.is_none() {
+                return e("Port", "port");
+            }
+        }
         let forced = r.get("ForcedBackupServerAddress").map(|address| Target {
             address: address.into(),
-            port: r.get("ForcedBackupServerPort").and_then(parse_port).unwrap_or(main.port),
+            port: port.unwrap_or(main.port),
             network: r.get("ForcedBackupServerNetwork").unwrap_or(&main.network).into(),
             use_proxy: r.bool("ForcedBackupServerUseProxy", true),
         });
@@ -572,11 +618,7 @@ impl Server {
             connect_on_start: r.bool("ConnectOnStart", true),
             reconnect_count: r.int("ServerReconnectCount", 3, 2, 10),
             reconnect_interval: r.int("ServerReconnectInterval", 5000, 3000, 300_000) as u64,
-            backup_mode: match r.text("BackupServerMode").to_ascii_uppercase().as_str() {
-                "NONE" | "NO" | "N" => BackupMode::None,
-                "FORCED" | "F" => BackupMode::Forced,
-                _ => BackupMode::Yes,
-            },
+            backup_mode,
             check_interval: r.pos("CheckServerInterval", 10, 1, 86_400),
             version: r.raw("PretendAsVersion").unwrap_or(2_014_004),
             status: match r.text("VisibleStatus").to_ascii_uppercase().as_str() {
@@ -584,7 +626,7 @@ impl Server {
                 "ABSENT" | "AB" | "AS" | "2" => 2,
                 _ => 0,
             },
-            list_diff: list.starts_with("DIFF") || list == "3",
+            list_diff: list == "3" || pick(&list, &[("NONE", 1, false), ("DIFFERENCIAL", 1, true)]) == Some(true),
             speaker_info: r.bool("ProtoSpeakerInfo", false),
             send_version: r.bool("ProtoClientVersion", true),
             messages_from_server: r.bool("ProtoMessagesFromServer", false),
@@ -607,11 +649,8 @@ impl Manager {
         Manager {
             address: r.get("ManagerAddress").unwrap_or("sysman.lpd-net.ru").into(),
             port: r.get("ManagerPort").and_then(parse_port).unwrap_or(10025),
-            mode: match r.text("DynamicPasswordMode").to_ascii_uppercase().as_str() {
-                "NO" | "N" => DynMode::No,
-                "SOFT" => DynMode::Soft,
-                _ => DynMode::Yes,
-            },
+            mode: pick(&r.text("DynamicPasswordMode"), &[("YES", 1, DynMode::Yes), ("NO", 1, DynMode::No), ("SOFT", 1, DynMode::Soft)])
+                .unwrap_or(DynMode::Yes),
         }
     }
 }
@@ -622,7 +661,7 @@ impl Message {
             auto_response: r.text("PrivateAutoResponse"),
             hook_script: r.path("MessageHookScript"),
             loop_protection: r.bool("LoopProtection", true),
-            loop_protection_time: r.pos("LoopProtectionTime", 60, 10, 86_400),
+            loop_protection_time: r.secs("LoopProtectionTime", 60, 10, 86_400),
         }
     }
 }
@@ -650,10 +689,16 @@ impl Command {
 }
 
 impl System {
-    fn read(r: &R, cwd: &Path, write_dir: PathBuf) -> Self {
+    fn read(r: &R, cwd: &Path, write_dir: PathBuf) -> Result<Self, String> {
         let log = |k: &str, d: bool| r.bool(k, d);
-        System {
-            charset: r.get("CharsetName").and_then(Charset::new),
+        let charset = match r.get("CharsetName") {
+            Some(n) => {
+                Some(Charset::new(n).ok_or(format!("parameter [System].CharsetName: Invalid or unknown charset name: {n}"))?)
+            }
+            None => None,
+        };
+        Ok(System {
+            charset,
             log_file: tidy(&cwd.join(r.get("LogFile").unwrap_or("frnclient.log"))),
             pid_file: {
                 let p = r.get("PidFile").unwrap_or("frnclient.pid");
@@ -665,17 +710,24 @@ impl System {
                 "SIGUSR2" | "USR2" | "U2" | "1" => libc::SIGUSR2,
                 _ => libc::SIGUSR1,
             },
-            log_list: match r.text("LogClientList").to_ascii_uppercase().as_str() {
-                "NONE" | "OFF" | "NO" | "0" => LogList::None,
-                "FULL" | "2" => LogList::Full,
-                "ID" | "3" => LogList::Id,
-                _ => LogList::Number,
+            log_list: match r.text("LogClientList").as_str() {
+                "0" => LogList::None,
+                "2" => LogList::Full,
+                "3" => LogList::Id,
+                v => {
+                    let names = [
+                        ("NONE", 2, LogList::None),
+                        ("OFF", 2, LogList::None),
+                        ("FULL", 1, LogList::Full),
+                        ("ID", 1, LogList::Id),
+                    ];
+                    pick(v, &names).unwrap_or(LogList::Number)
+                }
             },
             delimiter: r.get("LogClientListDelimiter").and_then(parse_char).unwrap_or(';'),
             rx_delimiter: r.get("LogRxDelimiter").and_then(parse_char).unwrap_or(';'),
             convert_files: log("AudioFilesConvert", true),
             log: LogSwitches {
-                keepalive: log("LogKeepalive", false),
                 timing: log("LogTiming", false),
                 ptt: log("LogPtt", false),
                 channel_commands: log("LogChannelCommands", false),
@@ -683,6 +735,7 @@ impl System {
                 external_sound: log("LogExternalSound", true),
                 carrier: log("LogCarrier", true),
                 rx: log("LogRx", true),
+                rx_long: log("LogRxLong", true),
                 tx: log("LogTx", true),
                 backup_mode: log("LogBackupServerMode", true),
                 check_server: log("LogCheckServer", true),
@@ -696,7 +749,7 @@ impl System {
                 reconnect_pause: log("LogReconnectPause", true),
             },
             write_dir,
-        }
+        })
     }
 }
 
@@ -739,7 +792,7 @@ impl Audio {
                 device: r.text(&k("Device")),
                 rate: if gsm_pass { 8000 } else { r.pos(&k("SampleRate"), 44_100, 4000, 192_000) as u32 },
                 quality: choice(&r.text(&k("Quality")), &["NONE", "LOW", "MEDIUM", "HIGH", "SUPER"]).unwrap_or(4) as u8,
-                factor: r.pos(&k("Factor"), 2, 1, 5) as usize,
+                factor: (r.raw(&k("Factor")).unwrap_or(2).clamp(1, 5) as u64) as usize,
                 gain: if gsm_pass && d == "Out" { 1.0 } else { r.float(&k("GainK"), if d == "In" { 0.01 } else { 0.001 }) },
                 agc: Agc {
                     enabled: !gsm_pass && r.bool(&k("AgcEnabled"), false),

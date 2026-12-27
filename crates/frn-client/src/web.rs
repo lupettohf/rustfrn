@@ -274,7 +274,7 @@ impl Core {
             "can_move": n.has(flag::MOVE_CLIENT), "can_time": n.has(flag::TEMP_MUTE),
             "transmitting": self.voice.transmitting(), "receiving": self.voice.receiving().map(person),
             "over_secs": self.voice.over_secs(), "carrier": self.voice.carrier.on,
-            "level": self.voice.level / 327.67, "buffered": self.voice.buffered_ms(),
+            "level": self.voice.level / 327.67, "buffered": self.voice.buffered() * 40,
             "ptt": self.ptt_enabled, "ptt_on": self.wires.ptt_on, "ptt_wired": self.wires.ptt.is_some(), "cos": self.cos_enabled,
             "clients": n.clients.iter().map(person).collect::<Vec<_>>(), "count": n.count, "rooms": n.networks,
             "connect": n.modes.0, "talk": n.modes.1,
@@ -284,7 +284,7 @@ impl Core {
     }
 
     fn save_settings(&mut self, changes: &Value, devices: &[String]) -> Result<(), String> {
-        let _file = file_lock();
+        let _file = file_lock(&self.cfg.path);
         let path = self.cfg.path.clone();
         let mut ini = Ini::load(&path).map_err(|e| e.to_string())?;
         table().change(&mut ini, changes, self.cfg.web.allow_unsafe, devices)?;

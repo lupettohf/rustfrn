@@ -70,29 +70,40 @@ pub struct IntFlags {
 impl IntFlags {
     /// `find_room` returns the canonical name of a room.
     pub fn parse(text: &str, find_room: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let (out, errors) = Self::parse_usable(text, find_room);
+        errors.into_iter().next().map_or(Ok(out), Err)
+    }
+
+    /// Takes the lines that are right and tells what is wrong with the others.
+    pub fn parse_usable(text: &str, find_room: impl Fn(&str) -> Option<String>) -> (Self, Vec<String>) {
         let mut out = Self::default();
+        let mut errors = Vec::new();
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         for (i, line) in text.lines().enumerate() {
-            let err = |m: String| format!("line {}: {m}", i + 1);
             let line = line.trim();
             if line.is_empty() || line.starts_with(['#', ';']) {
                 continue;
             }
-            let bad = || err("Invalid line format".into());
-            let (who, rest) = line.split_once(char::is_whitespace).ok_or_else(bad)?;
-            let (net, rest) = take_name(rest.trim_start()).ok_or_else(bad)?;
-            let flags = rest.split(['#', ';']).next().unwrap_or("");
-            let (set, _) = parse_flags(flags).ok_or_else(|| err("Invalid flag(s)".into()))?;
-            let id =
-                if id::is_valid_id(who.as_bytes()) { who.into() } else { id::make_id(who.as_bytes()) };
-            if net == "*" {
-                out.server.insert(id, set);
-            } else {
-                let room = find_room(&net).ok_or_else(|| err(format!("Unknown network: {net}")))?;
-                out.room.insert((room, id), set);
+            if let Err(e) = out.line(line, &find_room) {
+                errors.push(format!("line {}: {e}", i + 1));
             }
         }
-        Ok(out)
+        (out, errors)
+    }
+
+    fn line(&mut self, line: &str, find_room: impl Fn(&str) -> Option<String>) -> Result<(), String> {
+        let (who, rest) = line.split_once(char::is_whitespace).ok_or("Invalid line format")?;
+        let (net, rest) = take_name(rest.trim_start()).ok_or("Invalid line format")?;
+        let flags = rest.split(['#', ';']).next().unwrap_or("");
+        let (set, _) = parse_flags(flags).ok_or("Invalid flag(s)")?;
+        let id = if id::is_valid_id(who.as_bytes()) { who.into() } else { id::make_id(who.as_bytes()) };
+        if net == "*" {
+            self.server.insert(id, set);
+        } else {
+            let room = find_room(&net).ok_or_else(|| format!("Unknown network: {net}"))?;
+            self.room.insert((room, id), set);
+        }
+        Ok(())
     }
 
     pub fn get(&self, room: &str, id: &str) -> u8 {
@@ -130,6 +141,12 @@ pub fn change(text: &str, client: &str, room: &str, flags: &str) -> String {
     lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect()
 }
 
+/// Removes everything about a room.
+pub fn without_room(text: &str, room: &str) -> String {
+    let keep = |l: &&str| !entry(l).is_some_and(|(_, n, _)| n.to_lowercase() == room.to_lowercase());
+    text.lines().filter(keep).flat_map(|l| [l, "\n"]).collect()
+}
+
 fn take_name(s: &str) -> Option<(String, &str)> {
     let Some(q) = s.strip_prefix('"') else {
         return s.split_once(char::is_whitespace).map(|(n, r)| (n.to_owned(), r));
@@ -143,7 +160,7 @@ fn take_name(s: &str) -> Option<(String, &str)> {
             name.push('"');
             it.next();
         } else {
-            return (name.len() <= 96).then(|| (name, &q[i + 1..]));
+            return (name.len() <= 128).then(|| (name, &q[i + 1..]));
         }
     }
     None
@@ -168,6 +185,14 @@ mod tests {
         assert_eq!(f.get("Other", &id("o@g.com")), 0x20);
         assert_eq!(f.get("My network name", &id("svx@y.ru")), 0x20);
         assert_eq!(IntFlags::parse("\na@b.c Nope NOLIST", rooms).unwrap_err(), "line 2: Unknown network: Nope");
+    }
+    #[test]
+    fn one_bad_line_does_not_spoil_the_rest() {
+        let id = id::make_id(b"a@b.c");
+        let t = "a@b.c Gone SVX\na@b.c * NOLIST\nx\n# c\n";
+        let (f, e) = IntFlags::parse_usable(t, |_| None);
+        assert_eq!((f.get("R", &id), e.len()), (0x20, 2));
+        assert_eq!(without_room(t, "gone"), "a@b.c * NOLIST\nx\n# c\n");
     }
     #[test]
     fn editing() {

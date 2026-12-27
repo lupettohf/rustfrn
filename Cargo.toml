@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/frn-common", "crates/frn-server", "crates/frn-client", "crates/frn-web"]
+members = ["crates/frn-common", "crates/frn-server", "crates/frn-client", "crates/frn-web", "crates/frn-board"]
+# Needs the ESP32 toolchain and has its own settings.
+exclude = ["firmware"]
 
 [workspace.package]
 version = "0.1.0"

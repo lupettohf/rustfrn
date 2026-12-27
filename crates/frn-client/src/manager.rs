@@ -1,5 +1,6 @@
 //! Requests to the FRN System Manager: a new account password or a dynamic one.
-use crate::{config::Config, net::{self, push_fields, push_tlv}};
+use crate::{config::Config, net};
+use frn_common::proto::{push_fields, push_tlv};
 use std::io::{BufRead, BufReader, Read, Write};
 
 pub enum Outcome {
@@ -40,7 +41,7 @@ pub fn request(c: &Config, register: bool) -> Result<Outcome, (String, i32)> {
     let port = t.port.to_string();
     let mut o = if register { b"IG:".to_vec() } else { b"DP:".to_vec() };
     if register {
-        push_fields(&mut o, &a.charset, &[
+        push_fields(&mut o, |s| a.charset.encode(s), &[
             ("ON", &a.callsign, 37),
             ("EA", &a.email, 100),
             ("BC", &a.band, 22),
@@ -58,7 +59,7 @@ pub fn request(c: &Config, register: bool) -> Result<Outcome, (String, i32)> {
             (b'6', &a.city, 63),
         ]);
     } else {
-        push_fields(&mut o, &a.charset, &[
+        push_fields(&mut o, |s| a.charset.encode(s), &[
             ("EA", &a.email, 100),
             ("PW", &a.password, 100),
             ("Sr", &t.address, 255),
@@ -77,14 +78,16 @@ pub fn request(c: &Config, register: bool) -> Result<Outcome, (String, i32)> {
     let mut line = String::new();
     BufReader::new(s.take(1000)).read_line(&mut line).map_err(|e| fail(net::error_text(&e)))?;
     let line = line.trim();
-    if line.is_empty() {
+    if line.is_empty() || line == "-" {
         return Err(fail("PROTOCOL: no answer".into()));
     }
     if register {
-        return if line == "OK" {
-            Ok(Outcome::Registered)
-        } else {
-            Err(("FRN System Manager error: PROTOCOL: got unknown answer".into(), 12))
+        let e = |t: String, code| Err((format!("FRN System Manager error: {t}"), code));
+        return match line {
+            "OK" => Ok(Outcome::Registered),
+            "NU" => e(format!("Callsign/User \"{}\" already in use by someone else", a.callsign), 13),
+            "NOK" => e("Wrong auth value(s) or user is online".into(), 14),
+            _ => e("PROTOCOL: got unknown answer".into(), 12),
         };
     }
     if line.starts_with('-') || line == "A" {

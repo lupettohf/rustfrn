@@ -111,8 +111,11 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8024/api/v1/clients
 | `clients` | who is there, without e-mail and IP address | yes |
 | `chat` | read and send messages | no |
 | `moderate` | mute, block, admins, notice; shows e-mail and IP addresses | no |
-| `control` | connections, transmitter, log, reload | no |
+| `control` | connections, transmitter, log (can contain e-mail and IP addresses), reload | no |
 | `settings` | read and change settings and rooms | no |
+
+Whoever may change settings can also enter another server, manager or proxy, which then receives the
+stored password for it. Give the scope `settings` only to somebody you would tell these passwords.
 
 Public scopes need no token, and other web sites may read them, for example for a status page.
 Too many requests from one address get the answer 429.

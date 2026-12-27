@@ -17,14 +17,17 @@ use frn_common::log::Logger;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, Mutex, Once, OnceLock, RwLock},
     time::Duration,
 };
 use tokio::sync::{oneshot, Semaphore};
 
 const MAX_BODY: usize = 128 * 1024;
 const MAX_CONNECTIONS: usize = 64;
+/// One address may not take all of them. Browsers open about six.
+const MAX_PER_ADDRESS: usize = 16;
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
     connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -115,7 +118,8 @@ pub fn start(cfg: &WebConfig, app: Arc<dyn App>, log: Arc<Logger>) -> Option<Han
         rt.block_on(async move {
             let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
             let router = router(web.clone());
-            let start = |a| tokio::spawn(listener(a, router.clone(), slots.clone(), web.log.clone()));
+            let visitors = Arc::new(Visitors::default());
+            let start = |a| tokio::spawn(listener(a, router.clone(), slots.clone(), visitors.clone(), web.clone()));
             let listeners: Vec<_> = listen.into_iter().map(start).collect();
             let _ = stopped.await;
             // Frees the ports for the successor.
@@ -132,7 +136,36 @@ pub fn start(cfg: &WebConfig, app: Arc<dyn App>, log: Arc<Logger>) -> Option<Han
     Some(handle)
 }
 
-async fn listener(a: SocketAddr, router: Router, slots: Arc<Semaphore>, log: Arc<Logger>) {
+/// Open connections by address.
+#[derive(Default)]
+struct Visitors(Mutex<HashMap<IpAddr, usize>>);
+struct Visit(Arc<Visitors>, IpAddr);
+
+impl Visitors {
+    fn enter(self: &Arc<Self>, ip: IpAddr) -> Option<Visit> {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let n = m.entry(ip).or_default();
+        if *n >= MAX_PER_ADDRESS {
+            return None;
+        }
+        *n += 1;
+        Some(Visit(self.clone(), ip))
+    }
+}
+impl Drop for Visit {
+    fn drop(&mut self) {
+        let mut m = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.1);
+            }
+        }
+    }
+}
+
+async fn listener(a: SocketAddr, router: Router, slots: Arc<Semaphore>, visitors: Arc<Visitors>, web: Arc<Web>) {
+    let log = &web.log;
     let mut tries = 0u32;
     let l = loop {
         match tokio::net::TcpListener::bind(a).await {
@@ -160,13 +193,21 @@ async fn listener(a: SocketAddr, router: Router, slots: Arc<Semaphore>, log: Arc
                 continue;
             }
         };
-        let service = router.clone().layer(Extension(Peer(peer.ip().to_canonical())));
+        let ip = peer.ip().to_canonical();
+        // Behind a proxy everybody comes from the same address.
+        let visit = if ip.is_loopback() || web.cfg.proxies.contains(&ip) {
+            None
+        } else {
+            let Some(v) = visitors.enter(crate::auth::origin(ip)) else { continue };
+            Some(v)
+        };
+        let service = router.clone().layer(Extension(Peer(ip)));
         tokio::spawn(async move {
-            let _slot = slot;
+            let _slot = (slot, visit);
             let service = hyper_util::service::TowerToHyperService::new(service);
             let c = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(20))
+                .header_read_timeout(Duration::from_secs(10))
                 .max_buf_size(32 * 1024)
                 .serve_connection(TokioIo::new(s), service);
             // No connection may hold a slot for ever.
@@ -293,6 +334,12 @@ fn fail(code: StatusCode, text: impl Into<String>) -> Response {
 
 async fn guard(State(w): State<Arc<Web>>, Extension(Peer(peer)): Extension<Peer>, mut req: Request<Body>, next: Next) -> Response {
     let who = client(peer, req.headers(), &w.cfg.proxies, w.cfg.https);
+    if req.headers().contains_key("x-forwarded-for") && !w.cfg.proxies.contains(&peer) {
+        static WARNED: Once = Once::new();
+        WARNED.call_once(|| {
+            w.log.log(&format!("WARNING: Requests from {peer} come through a proxy; if it is yours, add this address to WebTrustedProxies"));
+        });
+    }
     req.extensions_mut().insert(who);
     let rest = req.uri().path().starts_with("/api/v1");
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("").to_owned();

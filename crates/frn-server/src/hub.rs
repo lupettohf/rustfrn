@@ -79,10 +79,13 @@ pub struct Client {
     pub status: u8,
     pub since: Instant,
     pub newbie: bool,
-    pub moved: bool,
+    /// The room it was moved from.
+    pub moved: Option<String>,
     pub list_synced: bool,
     pub want: u8,
     pub int_flags: u8,
+    /// Since when it reads too slowly.
+    pub slow_since: Option<Instant>,
     pub back: Option<(Instant, String)>,
     pub answers: [Answer; 4],
     pub mids: [String; 4],
@@ -111,6 +114,10 @@ impl Client {
     }
     pub fn format(&self) -> u32 {
         self.flags & 3
+    }
+    /// Clients of the newer formats always get their list, as in the original.
+    pub fn set_int_flags(&mut self, f: u8) {
+        self.int_flags = if self.has(UTF8) || self.format() == 3 { f & !intflags::NO_LIST } else { f };
     }
     pub fn aggregated(&self) -> bool {
         self.int_flags & intflags::AGGREGATE_LIST != 0 && self.format() == 0
@@ -207,6 +214,8 @@ pub struct Actor {
     pub call: String,
     pub role: u8,
     pub id: String,
+    /// The callsign came in UTF-8.
+    pub unicode: bool,
 }
 
 #[derive(Default)]
@@ -231,6 +240,7 @@ pub struct Hub {
     pub admins: Vec<Admin>,
     pub rights: Vec<Right>,
     pub owner_call: String,
+    pub owner_unicode: bool,
     pub flags: IntFlags,
     /// Flags set at run time through the command channel: (room, id).
     pub flag_edits: HashMap<(String, String), u8>,
@@ -334,6 +344,7 @@ impl Hub {
             admins: Vec::new(),
             rights: Vec::new(),
             owner_call: String::new(),
+            owner_unicode: false,
             flags: IntFlags::default(),
             flag_edits: HashMap::new(),
             managers: Vec::new(),
@@ -491,6 +502,14 @@ impl Hub {
         None
     }
 
+    /// Refused for nothing else than missing in the access list.
+    fn only_unlisted(&self, c: &Client, room: &Room) -> bool {
+        room.conn_only
+            && c.role < NETOWNER
+            && self.right(&room.cfg.name, &c.p.email).is_none()
+            && !self.is_blocked(&room.cfg.name, &c.p.id)
+    }
+
     /// How a second login of the same person is refused.
     fn dupl_answer(&self) -> &'static str {
         if self.cfg.disable_dupl { "BLOCK" } else { "DUPL" }
@@ -587,10 +606,11 @@ impl Hub {
             status: 0,
             since: now,
             newbie: false,
-            moved: false,
+            moved: None,
             list_synced: false,
             want: 0,
             int_flags: 0,
+            slow_since: None,
             back: None,
             answers: Default::default(),
             mids: Default::default(),
@@ -658,7 +678,12 @@ impl Hub {
         put("SID", &c.p.id);
         put("City", &c.p.text[CT]);
         put("Band", &c.p.text[BC]);
-        put("Descr", &c.p.text[DS]);
+        v.push(format!("Descr=`{}`", c.p.text[DS]));
+        let mut put = |k: &str, s: &str| {
+            if !s.is_empty() {
+                v.push(format!("{k}=`{s}`"));
+            }
+        };
         put("Country", &c.p.text[NN]);
         match c.role {
             ADMIN => v.push("Priv=ADMIN".into()),
@@ -669,7 +694,7 @@ impl Hub {
         if c.flags != 0 {
             v.push(proto::flag_text(c.flags));
         }
-        v.push(format!("[{}]", if c.format() != 0 { "EXTENDED" } else { "" }));
+        v.push(format!("[{}]", if c.format() != 0 { " EXTENDED" } else { "" }));
         v.join(" ")
     }
 
@@ -705,12 +730,14 @@ impl Hub {
     fn hello(&mut self, cid: Cid, l: &[u8]) {
         let mut h = match proto::parse_hello(l, &self.cfg) {
             Ok(h) => h,
-            Err(Refusal::Close(cause)) => {
+            Err(Refusal::Close(cause, why)) => {
+                self.log_refusal(cid, &why);
                 return self.drop_client(cid, cause, &format!(": {}", excerpt(l)));
             }
-            Err(Refusal::Block(first)) => {
+            Err(Refusal::Block(first, why)) => {
+                self.log_refusal(cid, &why);
                 self.reply_refused(cid, &first, "BLOCK", None);
-                return self.drop_client(cid, Cause::ServerBlock, "");
+                return self.drop_client(cid, Cause::ServerBlock, &format!(": {}", excerpt(l)));
             }
         };
         let i = self.pick_room(&h);
@@ -728,6 +755,10 @@ impl Hub {
         let c = &self.clients[&cid];
         if self.log_level >= 5 {
             self.log_client(c, &format!("HANDSHAKE_STR_OK: {}", mask_password(&String::from_utf8_lossy(l))));
+            if c.asked != 0 {
+                let names = proto::asked_text(c.asked);
+                self.log_client(c, &format!("Requested AlterFRN Client-Server extension flags: {}: {names}", c.asked));
+            }
         }
         if let Some((al, cause)) = self.refuse(cid, &c.p, role, &self.rooms[i]) {
             return self.reject(cid, al, cause);
@@ -739,6 +770,12 @@ impl Hub {
         }
         self.ask_managers(cid);
         self.try_finish_auth(cid);
+    }
+
+    fn log_refusal(&self, cid: Cid, why: &str) {
+        if let Some(c) = self.clients.get(&cid).filter(|_| !why.is_empty()) {
+            self.log.error(&format!("Client: {} {} {why}", c.addr.ip(), c.addr.port()));
+        }
     }
 
     pub fn reject(&mut self, cid: Cid, al: &str, cause: Cause) {
@@ -850,12 +887,16 @@ impl Hub {
 
     fn reply_refused(&self, cid: Cid, first: &str, al: &str, room: Option<usize>) {
         let Some(c) = self.clients.get(&cid) else { return };
-        let mut o = format!(
-            "{first}\r\n<MT></MT><SV>{}</SV><AL>{al}</AL>{}",
-            self.cfg.server_version,
-            self.backup_tags(c.vx)
-        )
-        .into_bytes();
+        let mut o = format!("{first}\r\n").into_bytes();
+        // Whoever is missing in the access list can read how to get into it.
+        match room.map(|i| &self.rooms[i]).filter(|r| al == "BLOCK" && self.only_unlisted(c, r)) {
+            Some(r) => r.put_notice(&mut o, c),
+            None => put_tag(&mut o, "MT", ""),
+        }
+        o.extend(format!("<SV>{}</SV><AL>{al}</AL>{}", self.cfg.server_version, self.backup_tags(c.vx)).bytes());
+        if c.asked & UTF8 != 0 {
+            put_tag(&mut o, "SEF", UTF8.to_string());
+        }
         self.server_tags(&mut o, room.map(|i| &self.rooms[i]));
         if self.log_level >= 5 {
             self.log_client(c, &format!("HANDSHAKE_ANSWER_NOT_OK: {}", String::from_utf8_lossy(&o)));
@@ -928,8 +969,10 @@ impl Hub {
     fn enter(&mut self, cid: Cid, to: usize, role: u8) {
         self.stop_if_speaking(cid);
         let Some(old) = self.clients.get(&cid).map(|c| c.room) else { return };
+        let mut from = String::new();
         if let Some(i) = self.ri(old) {
             self.rooms[i].dirty = true;
+            from.clone_from(&self.rooms[i].cfg.name);
         }
         // The manager keeps one entry per room: sign off here, sign on there.
         self.manager_left(&self.clients[&cid]);
@@ -943,7 +986,7 @@ impl Hub {
         c.flags = Self::grant(c.asked, role, &opts);
         c.p.decode(&cs);
         c.phase = Phase::Login(Instant::now() + quarantine);
-        c.moved = true;
+        c.moved = Some(from);
         c.back = None;
         c.cache_seen = [0; CACHE_SLOTS];
         c.last_speaker = None;
@@ -989,7 +1032,22 @@ impl Hub {
             })
             .collect();
         let limit = |c: &Client| limits.get(&c.room).copied().unwrap_or(self.cfg.room.output_buffer_limit);
-        let slow: Vec<Cid> = self.clients.values().filter(|c| c.out.queued() > limit(c)).map(|c| c.cid).collect();
+        // A short stall is forgiven, unless the queue gets really large.
+        let patience = Duration::from_secs(self.cfg.activity_timeout as u64);
+        let now = Instant::now();
+        let slow: Vec<Cid> = self
+            .clients
+            .values_mut()
+            .filter_map(|c| {
+                let (queued, limit) = (c.out.queued(), limit(c));
+                if queued <= limit {
+                    c.slow_since = None;
+                    return None;
+                }
+                let since = *c.slow_since.get_or_insert(now);
+                (now - since >= patience || queued > limit.saturating_mul(4)).then_some(c.cid)
+            })
+            .collect();
         slow.into_iter().for_each(|cid| self.drop_client(cid, Cause::Bandwidth, ""));
     }
 
@@ -1050,19 +1108,20 @@ impl Hub {
             c.phase = Phase::Online;
             c.newbie = true;
             c.list_synced = false;
-            c.int_flags = flags;
+            c.set_int_flags(flags);
             c.want = match c.role {
                 USER => want::NETS,
                 ADMIN => want::NETS | want::BLOCKS | want::MUTES,
                 _ => want::ALL,
             };
-            let moved = std::mem::take(&mut c.moved);
+            let from = c.moved.take();
+            let moved = from.is_some();
             if !moved {
                 c.since = now;
             }
             self.rooms[i].dirty = true;
             let c = &self.clients[&cid];
-            let word = if moved { "MOVED" } else { "LOGIN" };
+            let word = from.map_or("LOGIN".into(), |from| format!("MOVED NetFrom=`{from}`"));
             if self.rooms[i].cfg.opts.log_client_level >= 4 {
                 self.log_client(c, &format!("{word} {}", self.attrs(c)));
             }
@@ -1098,6 +1157,7 @@ impl Hub {
         }
         if role == OWNER && self.owner_call != who.callsign {
             self.owner_call = who.callsign;
+            self.owner_unicode = who.unicode;
             let cs = self.ri(self.clients[&cid].room).map_or_else(Charset::utf8, |i| self.rooms[i].cs.clone());
             self.saver.push(Job::Save {
                 path: self.cfg.owner_file.clone(),

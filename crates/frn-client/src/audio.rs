@@ -15,6 +15,8 @@ use std::{
 };
 
 const BLOCK_TIME: Duration = Duration::from_millis(40);
+/// Longest time for playing out what the card has buffered.
+pub const DRAIN_LIMIT: Duration = Duration::from_secs(4);
 
 pub enum Cmd {
     /// Start playing; the number comes back in the events.
@@ -183,13 +185,18 @@ enum OpenError {
 
 pub struct Audio {
     pub tx: Sender<Cmd>,
+    /// Ends together with the thread.
+    pub alive: std::sync::Weak<()>,
 }
 
 impl Audio {
     /// The thread ends when the handle is dropped.
     pub fn start(cfg: Config, tone: Option<(f32, f32, bool)>, emit: impl Fn(Event) -> bool + Send + 'static) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
+        let running = std::sync::Arc::new(());
+        let alive = std::sync::Arc::downgrade(&running);
         std::thread::spawn(move || {
+            let _running = running;
             let mut w = Worker { cfg, tone, emit, rx, last_error: None, progress: Instant::now(), dead_at: None };
             while let Some(next) = w.capture() {
                 if w.play(next).is_none() {
@@ -197,7 +204,7 @@ impl Audio {
                 }
             }
         });
-        Self { tx }
+        Self { tx, alive }
     }
     pub fn send(&self, c: Cmd) {
         let _ = self.tx.send(c);
@@ -242,13 +249,16 @@ impl<F: Fn(Event) -> bool> Worker<F> {
         self.progress = Instant::now();
         self.dead_at = None;
     }
-    fn check_dead(&mut self) {
+    /// True when the card does not work and it was just reported.
+    fn check_dead(&mut self) -> bool {
         let limit = Duration::from_secs(self.cfg.dead_timeout);
         let again = Duration::from_secs(self.cfg.dead_interval);
         if self.progress.elapsed() > limit && self.dead_at.is_none_or(|t| t.elapsed() > again) {
             self.dead_at = Some(Instant::now());
             (self.emit)(Event::Dead);
+            return true;
         }
+        false
     }
 
     /// Records until told to play; returns the play number.
@@ -299,7 +309,13 @@ impl<F: Fn(Event) -> bool> Worker<F> {
                             card = None;
                         }
                     }
-                    self.check_dead();
+                    if self.check_dead() {
+                        // Opened again at once: some cards recover only so.
+                        drop(card.take());
+                        card = self.try_open(true, 1);
+                        retry = Instant::now() + Duration::from_secs(3);
+                        next_silent = Instant::now() + BLOCK_TIME;
+                    }
                 }
                 Err(e) => {
                     self.error(if e.errno() == libc::EPIPE { "WARNING: Audio overflow".into() } else { e.to_string() });
@@ -444,12 +460,22 @@ impl<F: Fn(Event) -> bool> Worker<F> {
         Ok(true)
     }
 
+    /// Waits until everything has been heard. The library's own function for
+    /// this blocks for ever when a sound server has stopped.
     fn drain(&self, c: &Card) {
-        let limit = Instant::now() + Duration::from_secs(4);
-        let _ = c.pcm.drain();
-        while c.pcm.state() == State::Draining && Instant::now() < limit {
+        let limit = Instant::now() + DRAIN_LIMIT;
+        // A short sound may not have filled the buffer enough to begin.
+        if c.pcm.state() == State::Prepared {
+            let _ = c.pcm.start();
+        }
+        while c.pcm.state() == State::Running && c.pcm.delay().is_ok_and(|n| n > 0) {
+            if Instant::now() > limit {
+                (self.emit)(Event::Dead);
+                break;
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
+        let _ = c.pcm.drop();
     }
 }
 

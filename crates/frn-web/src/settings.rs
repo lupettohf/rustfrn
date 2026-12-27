@@ -222,11 +222,24 @@ fn plain_device(v: &str) -> bool {
         && args.chars().all(|c| c.is_ascii_alphanumeric() || "_,=-".contains(c))
 }
 
+/// Device files a wire may name: writing to others can destroy data.
+fn plain_port(kind: &str, dev: &str) -> bool {
+    const SERIAL: [&str; 9] = ["ttyS", "ttyUSB", "ttyACM", "ttyAMA", "ttyO", "ttymxc", "ttyTHS", "serial", "rfcomm"];
+    let numbered = |d: &str, p: &str| d.strip_prefix(p).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let Some(d) = dev.trim().strip_prefix("/dev/") else { return false };
+    if kind == "CM108" {
+        return numbered(d, "hidraw");
+    }
+    let link = d.strip_prefix("serial/by-id/").or(d.strip_prefix("serial/by-path/"));
+    SERIAL.iter().any(|p| numbered(d, p)) || link.is_some_and(|n| !n.is_empty() && !n.contains('/'))
+}
+
 fn plain_wire(v: &str) -> bool {
     let mut f = v.trim().split(':');
     let safe = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || "_-.,/*#+ ".contains(c)) && !t.contains("..");
     match f.next().map(str::to_ascii_uppercase).as_deref() {
-        Some("COM" | "CM108") => f.next().is_some_and(|d| d.starts_with("/dev/") && safe(d)) && f.all(safe),
+        // A backslash would hide the end of the device name from this check.
+        Some(k @ ("COM" | "CM108")) => f.next().is_some_and(|d| safe(d) && plain_port(k, d)) && f.all(safe),
         Some("VOX" | "CTRL" | "SINUS" | "GPIO") => f.all(|t| safe(t) && !t.contains('/')),
         _ => false,
     }
