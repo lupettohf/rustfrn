@@ -1,0 +1,91 @@
+//! Event log: timestamped lines to stdout or an append-only file.
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+enum Out {
+    Stdout,
+    File(PathBuf, File),
+}
+
+pub struct Logger {
+    out: Mutex<Out>,
+    recent: Mutex<std::collections::VecDeque<String>>,
+}
+
+const RECENT_LINES: usize = 500;
+
+/// Makes text safe for a one-line log entry: control characters become `\xNN`.
+pub fn escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            let mut b = [0; 4];
+            for b in c.encode_utf8(&mut b).bytes() {
+                o.push_str(&format!("\\x{b:02X}"));
+            }
+        } else {
+            o.push(c);
+        }
+    }
+    o
+}
+
+fn open(path: &std::path::Path) -> std::io::Result<File> {
+    // The log may contain addresses and e-mails: not world readable.
+    OpenOptions::new().append(true).create(true).mode(0o640).open(path)
+}
+
+impl Logger {
+    pub fn stdout() -> Self {
+        Self::with(Out::Stdout)
+    }
+    pub fn file(path: PathBuf) -> std::io::Result<Self> {
+        let f = open(&path)?;
+        Ok(Self::with(Out::File(path, f)))
+    }
+    fn with(out: Out) -> Self {
+        Self { out: Mutex::new(out), recent: Mutex::default() }
+    }
+    fn write(&self, line: String) {
+        {
+            let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+            // A full disk must not take the service down.
+            let _ = match &mut *out {
+                Out::Stdout => writeln!(std::io::stdout().lock(), "{line}"),
+                Out::File(_, f) => writeln!(f, "{line}"),
+            };
+        }
+        let mut r = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        if r.len() == RECENT_LINES {
+            r.pop_front();
+        }
+        r.push_back(line);
+    }
+    /// Line without a timestamp (start-up banner).
+    pub fn raw(&self, text: &str) {
+        self.write(escape(text));
+    }
+    pub fn log(&self, text: &str) {
+        let t = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+        self.write(format!("{t}: {}", escape(text)));
+    }
+    pub fn error(&self, text: &str) {
+        self.log(&format!("ERROR: {text}"));
+    }
+    pub fn recent(&self, max: usize) -> Vec<String> {
+        let r = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        r.iter().skip(r.len().saturating_sub(max)).cloned().collect()
+    }
+    /// Reopens the file by name (after log rotation).
+    pub fn reopen(&self) {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        if let Out::File(path, f) = &mut *out {
+            if let Ok(new) = open(path) {
+                *f = new;
+            }
+        }
+    }
+}

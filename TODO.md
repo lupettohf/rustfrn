@@ -1,0 +1,44 @@
+# TODO
+
+Commit only at milestones; run the control check (build, tests, comparison with the originals) after each one.
+
+## 1. Server rewrite
+- [x] Shared code: client IDs, GSM codec, charsets, INI editing, WAV, command-channel encoding
+- [x] server.ini, networks.cfg, intflags.cfg, .dat files, command line
+- [x] Live server: clients, rooms, voice relay, parrot, moderation, command channel
+- [x] System manager link
+- [x] Side-by-side comparison with the original server
+- [x] **Milestone commit + control check**
+
+## 2. Client rewrite
+- [x] frnconsole.cfg, command line, command channel, amplitude port
+- [x] Protocol, reconnect, backup servers, proxies, system manager (register, dynamic password)
+- [x] Audio, radio interfaces, DTMF, sounds, hours, informer, recorder
+- [x] Comparison with the original client
+- [x] **Milestone commit + control check**
+
+## 3. Security audit
+- [ ] Audit both programs, malformed-input tests, fixes
+- [ ] **Milestone commit + control check**
+
+## 4. Web UI (server and client)
+- [ ] Status, client lists, moderation, messages, logs
+- [ ] Optional: on/off switch in each config file, **on by default** (safe default: this machine
+      only, login required, until configured otherwise)
+- [ ] Send screenshots to the user for vetting as screens are finished
+- [ ] **Reconfigure on the fly, for both server and client**: change settings from the web UI and
+      apply them to the running program without a restart, and save them to the original config
+      files (comments kept)
+  - [ ] Core supports live reload of its configuration (build this in from the start, not in the UI)
+  - [ ] Server: server.ini, rooms and room options (add/edit/remove), internal flags, managers
+  - [ ] Client: account, server/room, audio, radio, sounds, hours, informer, recorder
+  - [ ] Validate everything before applying; keep the old settings if anything is invalid
+  - [ ] Show which settings, if any, briefly interrupt service (e.g. ports, audio device)
+  - [ ] Settings that name scripts or file paths are not editable from the web UI unless
+        explicitly enabled in the config file, because they can run programs on the machine
+  - [ ] Passwords are write-only: never sent back to the browser
+- [ ] **Milestone commit + control check**
+
+## 5. Second security check
+- [ ] Re-audit with the web UI: login, sessions, CSRF, injection, access from the network
+- [ ] **Final commit + control check**

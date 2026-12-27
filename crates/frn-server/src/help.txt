@@ -1,0 +1,92 @@
+Flags:
+ -e, --email: show e-mail address of the client on the list of connected clients
+ -d, --serverid: show server ID of the client on the list of connected clients
+ -i, --ip: show IP address of the client on the list of connected clients
+ -m, --managerid: show manager IDs of the client on the list of connected clients
+ -p, --proto: show FRN protocol flags for the client in the list of connected clients
+ -f, --full: show full info: e-mail, server ID, IP address and protocol flags in the list of connected clients
+ -l, --flat: show flat list of connected clients
+ -r <c>, --deli <c>: delimiter char <c> for lists
+ -u, --utf8: use UTF8 encoding for text output
+Commands:
+ debug [config] - debug mode, run synchronously, event protocol to stdout
+ run [config], run synchronously, event protocol to log-file
+ logfilename [config] - show fact LOG-file name
+ mutesfilename [config] - show fact filename of list of muted clients
+ blocksfilename [config] - show fact filename of list of blocked clients
+ adminsfilename [config] - show fact filename of list of admins
+ rightsfilename [config] - show fact filename of access list
+ modesfilename [config] - show fact filename of list of modes
+ noticesfilename [config] - show fact filename of access info messages
+ daemon [config] - run as daemon
+ pidfilename [config] - show fact PID-file name
+ stop [config] - stop the running daemon, sends SIGTERM
+ reopenlog [config] - reopen log file for the running daemon; sends reopen signal
+ deletepidfile [config] - delete saved PID-file
+ pid [config] - show PID of the daemon from PID-file
+ setmanpassidx <index> PasSwOrD [config] - change password for manager <index> in configuration file only
+ dsetmanpassidx <index> PasSwOrD [config] - online change password for manager <index> for the running server only
+ dsetloglevelmanidx <index> <loglevel> [config] - online change log level for manager <index> for the running server only
+ setmanemailidx <index> <newemail> [config] - change auth email for manager <index> in configuration file only
+ dsetmanemailidx <index> <newemail> [config] - online change auth email for manager <index> for the running server only
+ setmanpassaddr <address> PasSwOrD [config] - change password for manager <address> in configuration file only
+ dsetmanpassaddr <address> PasSwOrD [config] - change password for manager <address> for the running server only
+ setmanpassaddremail <address> <email> PasSwOrD [config] - change password for manager <address> with auth email <email> in configuration file only
+ dsetmanpassaddremail <address> <email> PasSwOrD [config] - change password for manager <address> with auth email <email> for the running server only
+ managers [config] - show manager connections online statistics for the running server only
+ dstop [config] - stop the running daemon
+ dpid [config] - show PID of the running daemon
+ dreopenlog [config] - reopen log file for the running daemon; sends reopen command to the daemon
+ list [config] - list of connected clients for the whole server
+ listnet "netname" [config] - list of clients connected to the network "netname"
+ drereadmutes [config] - reread the list of muted clients from the default file for the running daemon
+ frereadmutes "filename" [config] - reread the list of muted clients from the "filename" file for the running daemon
+ drereadblocks [config] - reread the list of blocked clients from the default file for the running daemon
+ frereadblocks "filename" [config] - reread the list of blocked clients from the "filename" file for the running daemon
+ drereadadmins [config] - reread the list of administrators from the default file for the running daemon
+ frereadadmins "filename" [config] - reread the list of administrators from the file <filename> for the running daemon
+ drereadmodes [config] - reread the list of modes from the default file for the running daemon
+ frereadmodes <filename> [config] - reread the modes list from the <filename> file for the running daemon
+ drereadrights [config] - reread the default access list for the running daemon
+ frereadrights <filename> [config] - reread the access list from the <filename> file for the running daemon
+ drereadnotices [config] - reread the list of access info messages from the default file for the running daemon
+ frereadnotices <filename> [config] - reread the access info messages list from the <filename> file for the running daemon
+ drereadall [config] - reread all default lists for the running daemon
+ mute <clientid> <network> [config] - mute the client <clientid> on the room <network>
+ mutetemp <time> <clientid> <network> [config] - temporary mute the client <clientid> on the room <network> on the time <time>
+ unmute <clientid> <network> [config] - unmute the client <clientid> on the room <network>
+ block <clientid> <network> [config] - block the client <clientid> on the room <network>
+ blocktemp <time> <clientid> <network> [config] - temporary block the client <clientid> on the room <network> on the time <time>
+ unblock <clientid> <network> [config] - unblock the client <clientid> on the room <network>
+ adminadd <clientid> <network>  [config] - add the client <clientid> to the administrators of the room <network>
+ admindel <clientid> <network> [config] - delete client <clientid> from the administrators of the room <network>
+ rightadd <email> <network> [config] - add client <email> to the access list for the room <network>
+ rightdel <email> <network> [config] - remove client <email> from the access list for the room <network>
+ rightmark <email> <network> [config] - mark client <email> in the access list for the room <network>
+ rightunmark <email> <network> [config] - unmark client <email> in the access list for the room <network>
+ connenable <network> [config] - allow connections only to marked clients from the access list for the room <network>
+ conndisable <network> [config] - deny connections only to marked clients from the access list for the room <network>
+ talkenable <network> [config] - allow only marked clients from the room <network> access list to speak
+ talkdisable <network> [config] - deny only marked clients from the room <network> access list to speak
+ noticeset "access info" <network> [config] - set access info message "access info" for the room <network>
+ noticeclear <network> [config] - delete access info message for the room <network>
+ move <clientid> <netfrom> <netto> [config] - move the client <clientid> from the network(room) <netfrom> to the network(room) <netto>
+ movetemp <time> <clientid> <netfrom> <netto> [config] - temporary move the client from the network(room) <netfrom> to the network(room) <netto> for the time <time>
+ disconnectall [config] - disconnect all clients from the whole server
+ disconnectnet <network> [config] - disconnect all clients from the network(room) <network>
+ disconnectclient <clientid> <network> [config] - disconnect the client <clientid> from the network(room) <network>
+ disconnectmanidx <manager_index> [config] - disconnect from manager <manager_index>
+ dservmanmode <manager_mode> [config] - set manager mode for whole running server
+ dnetmanmode <manager_mode> <network> [config] - set manager mode for the network(room) <network> on the running server
+ threads [config] - number of client connections on worker threads
+ flushdata [config] - flush all lists into data files
+ logtext "text to log" [config] - write any text to log file
+ setloglevel <loglevel> [config] - set log level for the client connections
+ setloglevelnet <loglevel> <network> [config] - set log level for the client connections on the network(room) <network>
+ setparameter <section> <parameter> "new text value" [config] - set "new text value" for <parameter> in <section>
+ clearparameter <section> <parameter> [config] - clear <parameter> in <section>
+ deleteparameter <section> <parameter> [config] - delete <parameter> from <section>
+ getparameter <section> <parameter> [config] - get text value of <parameter> from <section>
+ servercharset [config] - show FRNServer ANSI charset name
+ clientid <email> - calculate AlterFRN ID for <email>
+ reload [config] - read the configuration files again and apply them to the running server

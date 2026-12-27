@@ -1,0 +1,13 @@
+[package]
+name = "frn-common"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+libc = "0.2"
+md-5 = "0.10"
+
+[lints]
+workspace = true

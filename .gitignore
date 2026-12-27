@@ -1,0 +1,5 @@
+/_re/
+/target/
+*.log
+*.pid
+/*.tgz

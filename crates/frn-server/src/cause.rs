@@ -1,0 +1,73 @@
+//! Reasons for ending a connection, with the original's names and log levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    HandshakeTimeout,
+    KpAnswerTimeout,
+    ManagerTimeout,
+    Timeout,
+    InvalidHandshake,
+    InvalidCharacters,
+    InvalidCommand,
+    ServerBlock,
+    ServerDupl,
+    Bandwidth,
+    ManagerError,
+    ManagerWrong,
+    ManagerDupl,
+    ManagerBlock,
+    AdminBlock,
+    TerminatedByServer,
+    ServerStop,
+    MaxClients,
+    LimitPerServer,
+    LimitPerAddress,
+    SocketError,
+    ByPeer,
+    LimitSessionTime,
+    NewRole,
+    PrivilegeViolation,
+    TxTooFast,
+    WrongUnicode,
+    TooLong,
+    ByServerOwner,
+    TooFastConnections,
+}
+
+impl Cause {
+    /// Name and the lowest log level at which it is reported.
+    pub fn info(self) -> (&'static str, u8) {
+        use Cause::*;
+        match self {
+            HandshakeTimeout => ("HANDSHAKE_TIMEOUT", 1),
+            KpAnswerTimeout => ("DISCONNECT_KP_ANSWER_TIMEOUT", 2),
+            ManagerTimeout => ("DISCONNECT_MANAGER_TIMEOUT", 5),
+            Timeout => ("DISCONNECT_TIMEOUT", 3),
+            InvalidHandshake => ("DISCONNECT_INVALID_HANDSHAKE", 1),
+            InvalidCharacters => ("DISCONNECT_INVALID_CHARACTERS", 1),
+            InvalidCommand => ("DISCONNECT_INVALID_COMMAND", 1),
+            ServerBlock => ("DISCONNECT_SERVER_BLOCK", 3),
+            ServerDupl => ("DISCONNECT_SERVER_DUPL", 3),
+            Bandwidth => ("DISCONNECT_BANDWIDTH", 2),
+            ManagerError => ("DISCONNECT_MANAGER_ERROR", 3),
+            ManagerWrong => ("DISCONNECT_MANAGER_WRONG", 3),
+            ManagerDupl => ("DISCONNECT_MANAGER_DUPL", 3),
+            ManagerBlock => ("DISCONNECT_MANAGER_BLOCK", 3),
+            AdminBlock => ("DISCONNECT_ADMIN_BLOCK", 3),
+            TerminatedByServer => ("DISCONNECT_TERMINATED_BY_SERVER", 4),
+            ServerStop => ("DISCONNECT_SERVER_STOP", 4),
+            MaxClients => ("DISCONNECT_MAX_CLIENTS", 2),
+            LimitPerServer => ("DISCONNECT_LIMIT_CONNECTS_PER_SERVER", 1),
+            LimitPerAddress => ("DISCONNECT_LIMIT_CONNECTS_PER_ADDRESS", 1),
+            SocketError => ("DISCONNECT_SOCKET_ERROR", 3),
+            ByPeer => ("DISCONNECT_BY_PEER", 4),
+            LimitSessionTime => ("DISCONNECT_LIMIT_SESSION_TIME", 2),
+            NewRole => ("DISCONNECT_NEW_ROLE", 4),
+            PrivilegeViolation => ("DISCONNECT_PRIVILEGE_VIOLATION", 1),
+            TxTooFast => ("DISCONNECT_TX_TOO_FAST", 1),
+            WrongUnicode => ("DISCONNECT_WRONG_UNICODE", 1),
+            TooLong => ("DISCONNECT_TOO_LONG", 1),
+            ByServerOwner => ("DISCONNECT_BY_SERVER_OWNER", 4),
+            TooFastConnections => ("DISCONNECT_TOO_FAST_CONNECTIONS", 1),
+        }
+    }
+}

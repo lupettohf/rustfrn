@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/frn-common", "crates/frn-server", "crates/frn-client"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# as_chunks would need a very recent compiler.
+chunks_exact_to_as_chunks = "allow"
+needless_range_loop = "allow"
+
+[profile.release]
+lto = "thin"
+overflow-checks = true
