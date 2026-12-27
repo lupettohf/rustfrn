@@ -2,12 +2,32 @@
 use crate::{config::{Config, Recorder as RecorderConfig}, dsp::{to_i16, Block}, lists::Person};
 use frn_common::{fsutil::write_atomic, log::Logger};
 use std::{
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    sync::atomic::{AtomicUsize, Ordering},
     fs::File,
     io::{self, BufWriter, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
 };
+
+/// Most scripts running at a time; events that would start more are dropped.
+const MAX_SCRIPTS: usize = 16;
+static SCRIPTS: AtomicUsize = AtomicUsize::new(0);
+
+struct Slot;
+impl Slot {
+    fn take() -> Option<Self> {
+        let n = SCRIPTS.fetch_add(1, Ordering::AcqRel);
+        // Dropped again at once when there are too many.
+        (n < MAX_SCRIPTS).then_some(Self)
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        SCRIPTS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Starts a script in the background. Values are separate arguments and never
 /// pass through a shell. `done` runs when it has ended.
@@ -20,6 +40,10 @@ pub fn exec(log: &Arc<Logger>, show: bool, script: &Path, args: &[String], done:
             .collect();
         log.log(&format!("EXEC: {} {}", script.display(), shown.join(" ")));
     }
+    let Some(slot) = Slot::take() else {
+        log.error(&format!("EXEC: {MAX_SCRIPTS} scripts are running already, not started: {}", script.display()));
+        return;
+    };
     let child = Command::new(script)
         .args(&args)
         .stdin(Stdio::null())
@@ -28,10 +52,14 @@ pub fn exec(log: &Arc<Logger>, show: bool, script: &Path, args: &[String], done:
         .spawn();
     match child {
         Ok(mut c) => {
-            std::thread::spawn(move || {
+            let wait = move || {
                 let _ = c.wait();
+                drop(slot);
                 done();
-            });
+            };
+            if let Err(e) = std::thread::Builder::new().spawn(wait) {
+                log.error(&format!("EXEC: {e}"));
+            }
         }
         Err(e) => {
             log.error(&format!("EXEC: Error of executing \"{}\": {e}", script.display()));
@@ -65,8 +93,12 @@ impl Recording {
         for n in 0..100 {
             let extra = if n == 0 { String::new() } else { format!("_{n}") };
             let path = dir.join(format!("{stamp}{side}{extra}.wav"));
-            match File::options().write(true).create_new(true).open(&path) {
+            match File::options().write(true).create_new(true).mode(0o640).open(&path) {
                 Ok(f) => {
+                    if free_space(&f).is_some_and(|n| n < MIN_FREE) {
+                        let _ = std::fs::remove_file(&path);
+                        return Err(io::ErrorKind::StorageFull.into());
+                    }
                     let mut out = BufWriter::new(f);
                     out.write_all(&header(0))?;
                     let max = (c.max_time * 8000) as u32;
@@ -85,7 +117,7 @@ impl Recording {
         for x in b {
             self.out.write_all(&to_i16(*x).to_le_bytes())?;
         }
-        self.samples += b.len() as u32;
+        self.samples = self.samples.saturating_add(b.len() as u32);
         Ok(())
     }
     pub fn finish(mut self) -> io::Result<(PathBuf, u32)> {
@@ -96,8 +128,20 @@ impl Recording {
     }
 }
 
+/// No recording starts with less than this left on the disk.
+const MIN_FREE: u64 = 100 << 20;
+
+fn free_space(f: &File) -> Option<u64> {
+    // SAFETY: statvfs is plain data and filled in by the call, which gets a
+    // valid descriptor.
+    unsafe {
+        let mut s: libc::statvfs = std::mem::zeroed();
+        (libc::fstatvfs(f.as_raw_fd(), &mut s) == 0).then(|| s.f_bavail * s.f_frsize)
+    }
+}
+
 fn header(samples: u32) -> Vec<u8> {
-    let data = samples * 2;
+    let data = samples.saturating_mul(2).min(u32::MAX - 36);
     let mut h = Vec::with_capacity(44);
     h.extend(b"RIFF");
     h.extend((36 + data).to_le_bytes());

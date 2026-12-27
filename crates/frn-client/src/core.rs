@@ -15,13 +15,18 @@ use crate::{
 };
 use frn_common::log::Logger;
 use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
+        atomic::{AtomicU32, Ordering},
         mpsc::{Receiver, RecvTimeoutError, SyncSender},
         Arc,
     },
     time::{Duration, Instant},
 };
+
+/// Received signals, one bit each.
+pub static SIGNALS: AtomicU32 = AtomicU32::new(0);
 
 pub enum Event {
     Audio(u64, audio::Event),
@@ -33,9 +38,7 @@ pub enum Event {
     Request(Vec<u8>, SyncSender<Vec<u8>>),
     /// Files named by a script, and when it was started.
     Files(Vec<PathBuf>, Instant),
-    Signal(i32),
     /// For the web interface.
-    #[allow(dead_code)]
     Call(Box<dyn FnOnce(&mut Core) + Send>),
 }
 
@@ -49,6 +52,7 @@ pub struct Wires {
     pub ptt_on: bool,
     pub light_on: bool,
     pub connect_on: bool,
+    statics_on: bool,
     refreshed: Instant,
 }
 
@@ -62,7 +66,7 @@ impl Wires {
             Wire::parse(spec, role, out, base).map(Some).map_err(|e| format!("{role}: {{1}}: {e}"))
         };
         let r = &c.radio;
-        Ok(Self {
+        let mut w = Self {
             ptt: one(&r.ptt, "PTT", true)?,
             cos: one(&r.cos, "COS", false)?,
             light: one(&r.light, "LIGHT", true)?,
@@ -71,8 +75,12 @@ impl Wires {
             ptt_on: false,
             light_on: false,
             connect_on: false,
+            statics_on: false,
             refreshed: Instant::now(),
-        })
+        };
+        // Opening a serial port raises its lines, which may key a transmitter.
+        w.all_off();
+        Ok(w)
     }
     fn write(&mut self) {
         self.refreshed = Instant::now();
@@ -83,11 +91,11 @@ impl Wires {
                 w.set(on);
             }
         }
+        self.statics.iter_mut().for_each(|w| w.set(self.statics_on));
     }
     pub fn all_off(&mut self) {
-        (self.ptt_on, self.light_on, self.connect_on) = (false, false, false);
+        (self.ptt_on, self.light_on, self.connect_on, self.statics_on) = (false, false, false, false);
         self.write();
-        self.statics.iter_mut().for_each(|w| w.set(false));
     }
     fn errors(&mut self) -> Vec<String> {
         let named = [("PTT", &mut self.ptt), ("COS", &mut self.cos), ("LIGHT", &mut self.light), ("CONNECT", &mut self.connect)];
@@ -137,6 +145,8 @@ pub struct Core {
     hour_slot: i64,
     informer_at: Instant,
     informer_pos: usize,
+    pub chat: crate::web::Chat,
+    web: Option<frn_web::Handle>,
 }
 
 fn start_audio(cfg: &Config, wires: &Wires, tx: &SyncSender<Event>, gen: u64) -> Audio {
@@ -171,6 +181,8 @@ impl Core {
             hour_slot: 0,
             informer_at: Instant::now() + Duration::from_secs(cfg.informer.interval),
             informer_pos: 0,
+            chat: Default::default(),
+            web: None,
             last_not_found: None,
             started: Instant::now(),
             exit: None,
@@ -186,9 +198,15 @@ impl Core {
         c.hour_slot = c.slot().0;
         c.load_no_sound();
         c.banner();
-        c.wires.statics.iter_mut().for_each(|w| w.set(true));
+        c.wires.statics_on = true;
         c.wires.write();
+        c.refresh_web();
         Ok(c)
+    }
+
+    fn refresh_web(&mut self) {
+        let tx = self.tx.clone();
+        frn_web::refresh(&mut self.web, &self.cfg.web, || Arc::new(crate::web::WebApp(tx)), &self.log);
     }
 
     fn load_no_sound(&mut self) {
@@ -255,7 +273,34 @@ impl Core {
         }
     }
 
+    /// Signals do not wait in the queue behind what the server sends.
+    fn signals(&mut self) {
+        let set = SIGNALS.swap(0, Ordering::AcqRel);
+        if set & 1 << self.cfg.system.reopen_signal != 0 {
+            self.reopen_log();
+        }
+        for (s, name) in
+            [(libc::SIGTERM, "SIGTERM"), (libc::SIGINT, "SIGINT"), (libc::SIGQUIT, "SIGQUIT"), (libc::SIGHUP, "SIGHUP")]
+        {
+            if set & 1 << s != 0 && s != self.cfg.system.reopen_signal {
+                self.exit = Some((name.into(), 0));
+            }
+        }
+    }
+
+    /// Runs until the end. Whatever happens, the transmitter is switched off.
     pub fn run(mut self, rx: &Receiver<Event>) -> i32 {
+        match catch_unwind(AssertUnwindSafe(|| self.work(rx))) {
+            Ok(code) => code,
+            Err(_) => {
+                self.wires.all_off();
+                self.log.log("FATAL: Internal error, the client stops");
+                101
+            }
+        }
+    }
+
+    fn work(&mut self, rx: &Receiver<Event>) -> i32 {
         if self.cfg.server.connect_on_start {
             self.start_work();
         } else {
@@ -267,8 +312,11 @@ impl Core {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            self.signals();
             self.tick();
         }
+        // First of all, in case anything below takes time.
+        self.wires.all_off();
         self.log.log("Aborting ...");
         self.listeners.stop(&self.log, self.cfg.system.log.listener);
         self.finish_recordings();
@@ -299,16 +347,6 @@ impl Core {
                 if since.elapsed() < Duration::from_secs(60) {
                     self.queue_files(&f);
                 }
-            }
-            Event::Signal(s) if s == self.cfg.system.reopen_signal => self.reopen_log(),
-            Event::Signal(s) => {
-                let name = match s {
-                    libc::SIGTERM => "SIGTERM",
-                    libc::SIGINT => "SIGINT",
-                    libc::SIGQUIT => "SIGQUIT",
-                    _ => return,
-                };
-                self.exit = Some((name.into(), 0));
             }
             Event::Call(f) => f(self),
             Event::Audio(..) | Event::Login(..) | Event::Net(..) | Event::NetEnd(..) | Event::Probe(..) => {}
@@ -486,8 +524,8 @@ impl Core {
             let fresh = Wires::open(&new)?;
             let (p, l, c) = (self.wires.ptt_on, self.wires.light_on, self.wires.connect_on);
             self.wires.all_off();
-            self.wires = Wires { ptt_on: p, light_on: l, connect_on: c, ..fresh };
-            self.wires.statics.iter_mut().for_each(|w| w.set(true));
+            let p = p && new.radio.ptt_enabled;
+            self.wires = Wires { ptt_on: p, light_on: l, connect_on: c, statics_on: true, ..fresh };
             self.wires.write();
             self.ptt_enabled = new.radio.ptt_enabled;
             self.cos_enabled = new.radio.cos_enabled;
@@ -515,6 +553,7 @@ impl Core {
         if new.informer != old.informer {
             self.informer_at = Instant::now() + Duration::from_secs(new.informer.interval);
         }
+        self.refresh_web();
         self.log.log("Configuration is applied");
         if (&new.auth, &new.server, &new.internet) != (&old.auth, &old.server, &old.internet) {
             self.net.reset_target(&new);

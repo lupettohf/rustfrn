@@ -143,6 +143,7 @@ impl Hub {
                 [File::Mutes, File::Blocks, File::Admins, File::Modes, File::Rights, File::Notices]
                     .into_iter()
                     .for_each(|f| self.save(f));
+                self.save_changes(true);
                 OK
             }
             "00W" => {
@@ -539,7 +540,7 @@ impl Hub {
         let mut drop = Vec::new();
         for c in self.clients.values().filter(|c| c.room != 0) {
             let Some(i) = self.ri(c.room) else { continue };
-            let role = self.role_of(&c.p.email, &c.p.id, &self.rooms[i]);
+            let role = self.proven_role(c, &self.rooms[i]);
             if role != c.role {
                 drop.push((c.cid, Cause::NewRole));
             } else if role == USER && self.is_blocked(&self.rooms[i].cfg.name, &c.p.id) {
@@ -547,13 +548,20 @@ impl Hub {
             }
         }
         drop.into_iter().for_each(|(cid, cause)| self.drop_client(cid, cause, ""));
+        for i in 0..self.rooms.len() {
+            let r = &self.rooms[i];
+            let speaker = r.speaker.as_ref().and_then(|s| self.clients.get(&s.cid));
+            if speaker.is_some_and(|c| self.is_muted(&r.cfg.name, &c.p.id)) {
+                self.end_speech(i);
+            }
+        }
         (0..self.rooms.len()).for_each(|i| self.enforce_restrictions(i));
         self.clients.values_mut().filter(|c| c.role > USER).for_each(|c| c.want |= want::ALL & !want::NETS);
     }
 
-    fn reread_flags(&mut self, path: &str) -> Result<(), String> {
+    pub fn reread_flags(&mut self, path: &str) -> Result<(), String> {
         let file = if path.is_empty() { self.cfg.intflags_file.clone() } else { path.into() };
-        let text = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let text = crate::store::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let rooms = RoomNames(&self.rooms);
         self.flags = IntFlags::parse(&String::from_utf8_lossy(&text), |n| rooms.canonical(n))
             .map_err(|e| format!("{}: {e}", file.display()))?;
@@ -626,6 +634,10 @@ impl Hub {
         if let Some(e) = notes.iter().find(|n| n.starts_with("ERROR")) {
             return Err(e.clone());
         }
+        let own = |n: &str| !["Test", "Net01"].contains(&n);
+        if notes.iter().any(|n| n.contains("No networks found")) && self.rooms.iter().any(|r| own(&r.cfg.name)) {
+            return Err(format!("Network file \"{}\" contains no networks", cfg.networks_file.display()));
+        }
         notes.extend(cfg.warnings.iter().cloned());
         self.apply(Arc::new(cfg), rooms);
         notes.push("Configuration is reloaded".into());
@@ -647,9 +659,19 @@ impl Hub {
         };
         let before = shown(&self.rooms);
         let mut old = std::mem::take(&mut self.rooms);
+        for r in &old {
+            let same = |n: &RoomConfig| n.name == r.cfg.name;
+            if !rooms.iter().any(same) && self.parked.len() < 1000 {
+                self.parked.insert(r.cfg.name.to_lowercase(), (r.conn_only, r.talk_only, r.notice.clone()));
+            }
+        }
         for new in rooms {
             let Some(n) = old.iter().position(|r| r.cfg.name == new.name) else {
-                let r = self.make_room(new);
+                let old = self.parked.remove(&new.name.to_lowercase());
+                let mut r = self.make_room(new);
+                if let Some(p) = old {
+                    (r.conn_only, r.talk_only, r.notice) = p;
+                }
                 self.rooms.push(r);
                 continue;
             };
@@ -683,6 +705,7 @@ impl Hub {
             self.read_default_flags();
         }
         self.resync_managers = true;
+        self.refresh_web = true;
     }
 }
 

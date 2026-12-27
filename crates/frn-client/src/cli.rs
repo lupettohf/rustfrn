@@ -328,7 +328,8 @@ fn edit(cmd: &str, a: &[String], path: &Path) -> Option<Outcome> {
 fn offline(cmd: &str, a: &[String], cfg: &Config, width: usize) -> Option<Outcome> {
     let s = &cfg.system;
     let signal = |sig: i32| match process::read_pid(&s.pid_file) {
-        // SAFETY: sends a signal to the process named in our own PID file.
+        Ok(pid) if !process::running(&s.pid_file, pid) => Ok((pid, 1)),
+        // SAFETY: sends a signal to the process that holds our PID file.
         Ok(pid) => Ok((pid, unsafe { libc::kill(pid, sig) })),
         Err(e) => Err(fail(5, e)),
     };

@@ -1,12 +1,12 @@
 //! Process life cycle: daemon, PID file, listeners, signals and the main loop.
-use crate::{
+use crate::{web::WebApp, 
     cause::Cause,
     cli::{self, Start, StartRequest},
     config::{local_ip, Config, ManagerMode},
     conn::{self, Event, Limits},
     hub::{Hub, TICK},
 };
-use frn_common::{process::{self, daemonize, Daemon}, fsutil, log::Logger, value::IpVersion};
+use frn_common::{process::{self, daemonize, Daemon}, log::Logger, value::IpVersion};
 use std::{
     io::Write,
     sync::Arc,
@@ -29,7 +29,7 @@ pub fn start(r: &StartRequest) -> i32 {
     };
     if r.pid_file && r.mode != Start::Debug {
         if let Ok(pid) = process::read_pid(&cfg.pid_file) {
-            if pid != std::process::id() as i32 && process::alive(pid) {
+            if pid != std::process::id() as i32 && process::running(&cfg.pid_file, pid) {
                 return fail(4, &format!("server is already running with PID={pid} [{}]", cfg.pid_file.display()));
             }
         }
@@ -51,10 +51,11 @@ pub fn start(r: &StartRequest) -> i32 {
         }
     };
     let log = Arc::new(log);
+    let mut pid_lock = None;
     if r.pid_file {
-        let pid = format!("{}\n", std::process::id());
-        if let Err(e) = fsutil::write_atomic(&cfg.pid_file, pid.as_bytes()) {
-            log.error(&format!("PID file \"{}\": {e}", cfg.pid_file.display()));
+        match process::claim_pid(&cfg.pid_file) {
+            Ok(f) => pid_lock = Some(f),
+            Err(e) => log.error(&format!("PID file \"{}\": {e}", cfg.pid_file.display())),
         }
     }
     if let Some(mut w) = ready {
@@ -86,6 +87,7 @@ pub fn start(r: &StartRequest) -> i32 {
     };
     if r.pid_file {
         let _ = std::fs::remove_file(pid_file);
+        drop(pid_lock);
     }
     code
 }
@@ -95,6 +97,9 @@ fn banner(log: &Logger, cfg: &Config) {
     cfg.warnings.iter().for_each(|w| log.raw(w));
     if cfg.room.manager_mode != ManagerMode::Standalone {
         log.raw(&format!("INFO: Server-wide FRN-System-Manager mode: {}", cfg.room.manager_mode.name()));
+    }
+    if cfg.room.manager_mode < ManagerMode::Light && cfg.owner_password.is_empty() {
+        log.raw("WARNING: The owner's e-mail address alone gives the rights of the owner; set [Server].ServerOwnerPassword");
     }
     for m in &cfg.managers {
         log.raw(&format!("INFO: FRN-System-Manager[{}]: {}:{}", m.index, m.address, m.port));
@@ -170,6 +175,7 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
     hub.load_all(rooms);
     hub.sync_managers(&tx);
     let mut listeners = Listeners::open(&hub.cfg, &tx, &limits, &log);
+    let mut web = frn_web::start(&hub.cfg.web, Arc::new(WebApp(tx.clone())), log.clone());
     spawn_signals(&tx, reopen);
     let mut clock = tokio::time::interval(Duration::from_millis(100));
     let mut next = Instant::now() + TICK;
@@ -178,6 +184,8 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
             biased;
             _ = clock.tick() => {
                 hub.speech_tick();
+                hub.drop_slow_clients();
+                hub.save_changes(false);
                 let now = Instant::now();
                 if now >= next {
                     hub.tick();
@@ -200,17 +208,22 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
         if std::mem::take(&mut hub.resync_managers) {
             hub.sync_managers(&tx);
         }
+        if std::mem::take(&mut hub.refresh_web) {
+            frn_web::refresh(&mut web, &hub.cfg.web, || Arc::new(WebApp(tx.clone())), &log);
+        }
         if std::mem::take(&mut hub.rebind) {
             listeners.close(&log).await;
             listeners = Listeners::open(&hub.cfg, &tx, &limits, &log);
         }
     };
     log.log("Aborting ...");
+    drop(web);
     listeners.close(&log).await;
     log.log("Listener: stop listen all bindings");
     let all: Vec<_> = hub.clients.keys().copied().collect();
     all.into_iter().for_each(|cid| hub.drop_client(cid, Cause::ServerStop, ""));
     tokio::time::sleep(Duration::from_millis(100)).await;
+    hub.save_changes(true);
     // Waits for pending data files.
     drop(hub);
     log.log(&format!("Aborted: [{reason}]"));

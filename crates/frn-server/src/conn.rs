@@ -7,14 +7,15 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{
         atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
-        Arc,
+        Arc, OnceLock,
     },
+    collections::HashMap,
     time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{tcp::OwnedWriteHalf, TcpListener, TcpStream},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, Semaphore},
     time::{timeout, timeout_at, Instant},
 };
 
@@ -30,7 +31,6 @@ pub enum Event {
     ReopenLog,
     Manager(usize, crate::sysman::FromManager),
     /// Runs a closure on the hub, for configuration changes and the web UI.
-    #[allow(dead_code)] // the web UI is still to come
     Call(Box<dyn FnOnce(&mut crate::hub::Hub) + Send>),
     Stop(&'static str),
 }
@@ -40,6 +40,32 @@ pub enum Event {
 pub struct Limits {
     pub handshake: AtomicU64,
     pub activity: AtomicU64,
+    /// New connections per address in the time (seconds) after it.
+    pub rate: AtomicU64,
+    pub window: AtomicU64,
+}
+
+/// All connections together, whatever the hub thinks of them.
+fn slots() -> &'static Arc<Semaphore> {
+    static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    SLOTS.get_or_init(|| Arc::new(Semaphore::new(raise_file_limit().saturating_sub(100).max(50))))
+}
+
+/// Every connection needs a descriptor: allow as many as the system lets us.
+fn raise_file_limit() -> usize {
+    let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: both calls only use the structure passed to them.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) != 0 {
+            return 1024;
+        }
+        let soft = l.rlim_cur;
+        l.rlim_cur = l.rlim_max.min(1 << 20);
+        if libc::setrlimit(libc::RLIMIT_NOFILE, &l) != 0 {
+            return soft as usize;
+        }
+    }
+    l.rlim_cur as usize
 }
 
 /// Sending side of a client; dropping it flushes and closes the connection.
@@ -90,11 +116,30 @@ pub fn wildcards(v: IpVersion) -> Vec<IpAddr> {
 
 pub async fn accept_clients(l: TcpListener, hub: mpsc::Sender<Event>, limits: Arc<Limits>) {
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    // Floods end here, without a trace in the log for every connection.
+    let mut seen: HashMap<IpAddr, u64> = HashMap::new();
+    let mut since = Instant::now();
     loop {
         match l.accept().await {
             Ok((s, addr)) => {
+                let addr = canonical(addr);
+                if since.elapsed().as_secs() >= limits.window.load(Relaxed) || seen.len() > 100_000 {
+                    seen.clear();
+                    since = Instant::now();
+                }
+                let n = seen.entry(crate::hub::origin(addr.ip())).or_default();
+                *n += 1;
+                // The hub reports the first few that are too many.
+                if *n > limits.rate.load(Relaxed) + 10 {
+                    continue;
+                }
+                let Ok(slot) = slots().clone().try_acquire_owned() else { continue };
                 let cid = NEXT.fetch_add(1, Relaxed);
-                tokio::spawn(client(s, canonical(addr), cid, hub.clone(), limits.clone()));
+                let (hub, limits) = (hub.clone(), limits.clone());
+                tokio::spawn(async move {
+                    client(s, addr, cid, hub, limits).await;
+                    drop(slot);
+                });
             }
             // Out of descriptors, or the peer is already gone.
             Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -249,7 +294,7 @@ async fn write_loop(mut w: OwnedWriteHalf, mut rx: mpsc::UnboundedReceiver<Bytes
 
 /// Serves the local command channel.
 pub async fn accept_commands(l: TcpListener, hub: mpsc::Sender<Event>) {
-    let slots = Arc::new(tokio::sync::Semaphore::new(16));
+    let slots = Arc::new(Semaphore::new(16));
     loop {
         let Ok((s, _)) = l.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;

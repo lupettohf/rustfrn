@@ -13,11 +13,12 @@ mod net;
 mod radio;
 mod sounds;
 mod voice;
+mod web;
 
-use crate::core::{Core, Event};
+use crate::core::{Core, SIGNALS};
 use cli::{Mode, StartRequest};
-use frn_common::{fsutil, log::Logger, process::{self, daemonize, Daemon}};
-use std::{io::Write, sync::{mpsc::{sync_channel, SyncSender}, Arc}};
+use frn_common::{log::Logger, process::{self, daemonize, Daemon}};
+use std::{io::Write, sync::{atomic::Ordering, mpsc::sync_channel, Arc}};
 
 pub const VERSION: &str = "AlterFRN-Client-r7920(2026-04-11)-Linux-amd64-rust";
 
@@ -32,20 +33,20 @@ fn main() {
 
 /// Handles signals on a thread of its own; must run before other threads
 /// start, so that they inherit the mask.
-fn forward_signals(tx: SyncSender<Event>) {
+fn collect_signals() {
     // SAFETY: the set is initialised by sigemptyset before use, and sigwait
     // only reads it.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
-        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT, libc::SIGUSR1, libc::SIGUSR2] {
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2] {
             libc::sigaddset(&mut set, s);
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         std::thread::spawn(move || loop {
             let mut s = 0;
-            if libc::sigwait(&set, &mut s) == 0 && tx.send(Event::Signal(s)).is_err() {
-                return;
+            if libc::sigwait(&set, &mut s) == 0 {
+                SIGNALS.fetch_or(1 << s, Ordering::AcqRel);
             }
         });
     }
@@ -60,9 +61,6 @@ fn start(r: &StartRequest) -> i32 {
         Ok(c) => c,
         Err(e) => return fail(2, &e),
     };
-    if let Err(e) = core::Wires::open(&cfg) {
-        return fail(2, &e);
-    }
     let sys = cfg.system.clone();
     // SAFETY: access only reads the path.
     let writable = std::ffi::CString::new(sys.write_dir.as_os_str().as_encoded_bytes())
@@ -74,12 +72,15 @@ fn start(r: &StartRequest) -> i32 {
     }
     if r.pid_file {
         if let Ok(pid) = process::read_pid(&sys.pid_file) {
-            if pid != std::process::id() as i32 && process::alive(pid) {
+            if pid != std::process::id() as i32 && process::running(&sys.pid_file, pid) {
                 let kind = if r.mode == Mode::Daemon { "FRN client daemon" } else { "FRN client" };
                 println!("{kind} already running? (check {})", sys.pid_file.display());
                 return 4;
             }
         }
+    }
+    if let Err(e) = core::Wires::open(&cfg) {
+        return fail(2, &e);
     }
     let mut ready = None;
     if r.mode == Mode::Daemon {
@@ -94,11 +95,14 @@ fn start(r: &StartRequest) -> i32 {
         Ok(l) => Arc::new(l),
         Err(e) => return fail(6, &format!("Log file \"{}\": {e}", sys.log_file.display())),
     };
+    let mut pid_lock = None;
     if r.pid_file {
-        if let Err(e) = fsutil::write_atomic(&sys.pid_file, format!("{}\n", std::process::id()).as_bytes()) {
-            let t = format!("Checking write permissions for PID directory: {}: {e}", sys.pid_file.display());
-            log.error(&t);
-            return 5;
+        match process::claim_pid(&sys.pid_file) {
+            Ok(f) => pid_lock = Some(f),
+            Err(e) => {
+                log.error(&format!("Checking write permissions for PID directory: {}: {e}", sys.pid_file.display()));
+                return 5;
+            }
         }
     }
     cli::version_lines().iter().for_each(|l| log.raw(l));
@@ -112,7 +116,7 @@ fn start(r: &StartRequest) -> i32 {
         let _ = w.write_all(line.as_bytes());
     }
     let (tx, rx) = sync_channel(1024);
-    forward_signals(tx.clone());
+    collect_signals();
     let code = match Core::new(cfg, log.clone(), tx) {
         Ok(c) => c.run(&rx),
         Err(e) => {
@@ -122,6 +126,7 @@ fn start(r: &StartRequest) -> i32 {
     };
     if r.pid_file {
         let _ = std::fs::remove_file(&sys.pid_file);
+        drop(pid_lock);
     }
     code
 }

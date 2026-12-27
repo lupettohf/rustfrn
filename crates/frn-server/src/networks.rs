@@ -222,6 +222,69 @@ pub fn builtin(cfg: &Config) -> Vec<RoomConfig> {
     vec![test, RoomConfig::new("Net01", cfg)]
 }
 
+/// The same in the format of the file.
+pub const BUILTIN: &str = "Test|ParrotEnable=Yes;ParrotStartStopEnable=Yes\nNet01\n";
+
+/// Names that survive being written to and read from the file.
+pub fn valid_name(n: &str) -> bool {
+    let len = n.chars().count();
+    (1..=MAX_NAME).contains(&len)
+        && n.trim() == n
+        && !n.starts_with(['#', ';', '\u{feff}'])
+        && !n.chars().any(|c| c.is_control() || "|<>".contains(c))
+}
+
+/// The name of the room that a line defines.
+fn line_name(line: &str) -> Option<String> {
+    let l = line.trim_start_matches('\u{feff}').trim();
+    if l.is_empty() || l.starts_with(['#', ';']) {
+        return None;
+    }
+    let name: String = l.split('|').next()?.trim().chars().take(MAX_NAME).collect();
+    Some(name.trim_end().to_owned())
+}
+
+fn line_options(line: &str) -> Vec<(String, String)> {
+    let Some((_, o)) = line.split_once('|') else { return Vec::new() };
+    o.split(';').filter_map(|o| o.split_once('=')).map(|(k, v)| (k.trim().into(), v.trim().into())).collect()
+}
+
+/// What the file says about one room.
+pub fn options(text: &str, room: &str) -> Vec<(String, String)> {
+    text.lines().find(|l| line_name(l).as_deref() == Some(room)).map(line_options).unwrap_or_default()
+}
+
+/// Changes options of a room, or appends a new one. All other lines stay.
+pub fn change(text: &str, room: &str, changes: &[(String, Option<String>)]) -> String {
+    let write = |mut opts: Vec<(String, String)>| {
+        for (k, v) in changes {
+            opts.retain(|(n, _)| !n.eq_ignore_ascii_case(k));
+            opts.extend(v.iter().map(|v| (k.clone(), v.clone())));
+        }
+        let list: Vec<String> = opts.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        if list.is_empty() { room.to_owned() } else { format!("{room}|{}", list.join(";")) }
+    };
+    let mut found = false;
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if line_name(l).as_deref() != Some(room) {
+                return l.to_owned();
+            }
+            found = true;
+            write(line_options(l))
+        })
+        .collect();
+    if !found {
+        lines.push(write(Vec::new()));
+    }
+    lines.join("\n") + "\n"
+}
+
+pub fn remove(text: &str, room: &str) -> String {
+    text.lines().filter(|l| line_name(l).as_deref() != Some(room)).flat_map(|l| [l, "\n"]).collect()
+}
+
 pub fn parse(text: &str, cfg: &Config) -> Result<Vec<RoomConfig>, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut rooms: Vec<RoomConfig> = Vec::new();
@@ -279,6 +342,21 @@ mod tests {
         assert_eq!(d[1], "OwnerEMail=owner1@mail.ru,owner2@mail.ru");
         assert_eq!(d[2], "MaxSpeechTime=60; CharsetName=UTF-8");
         assert_eq!(d[3], "Hidden=Yes");
+    }
+    #[test]
+    fn editing() {
+        let c = cfg();
+        let t = "# note\nA | Hidden=yes ; MaxClients=5\n\nB\n";
+        let set = |k: &str, v: Option<&str>| (k.to_owned(), v.map(str::to_owned));
+        let t = change(t, "A", &[set("hidden", None), set("SpeechPause", Some("9"))]);
+        assert_eq!(t, "# note\nA|MaxClients=5;SpeechPause=9\n\nB\n");
+        assert_eq!(options(&t, "A").len(), 2);
+        let t = change(&t, "C", &[set("Hidden", Some("Yes"))]);
+        assert_eq!(remove(&t, "B"), "# note\nA|MaxClients=5;SpeechPause=9\n\nC|Hidden=Yes\n");
+        assert_eq!(parse(&t, &c).unwrap().len(), 3);
+        assert!(valid_name("Привет 1") && !valid_name("#a") && !valid_name("a|b") && !valid_name("a\nb") && !valid_name(" a"));
+        let d = |r: Vec<RoomConfig>| r.iter().map(|r| format!("{} {}", r.name, r.describe(&c))).collect::<Vec<_>>();
+        assert_eq!(d(parse(BUILTIN, &c).unwrap()), d(builtin(&c)));
     }
     #[test]
     fn errors() {

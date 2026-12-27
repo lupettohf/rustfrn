@@ -433,7 +433,7 @@ fn offline(cmd: &str, cfg: &Config) -> Option<i32> {
         },
         "stop" | "reopenlog" => match process::read_pid(&cfg.pid_file) {
             Err(e) => println!("ERROR: {e}"),
-            Ok(p) if !process::alive(p) => println!("ERROR: no process with PID={p}"),
+            Ok(p) if !process::running(&cfg.pid_file, p) => println!("ERROR: no process with PID={p}"),
             Ok(p) => {
                 let sig = if cmd == "stop" { libc::SIGTERM } else { cfg.reopen_signal };
                 // SAFETY: plain signal delivery to a checked positive PID.

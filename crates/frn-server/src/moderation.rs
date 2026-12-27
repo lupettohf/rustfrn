@@ -14,6 +14,9 @@ use frn_common::{chan::Args, id::{is_valid_id, make_id}};
 type Done = Result<(), Cause>;
 const BAD: Cause = Cause::InvalidCommand;
 
+/// Entries of one kind in one room.
+const MAX_ENTRIES: usize = 5000;
+
 fn person_or_unknown(c: Option<&Client>) -> Person {
     c.map_or_else(|| Person { client_type: 2, ..Default::default() }, Client::person)
 }
@@ -237,6 +240,12 @@ impl Hub {
         if !c.online() || c.int_flags & IGNORE_MESSAGES != 0 {
             return;
         }
+        let (rate, burst) = crate::hub::CHAT_RATE;
+        let Some(c) = self.clients.get_mut(&from) else { return };
+        if !c.chat.take(rate, burst) {
+            return;
+        }
+        let c = &self.clients[&from];
         let ansi = ansi.trim_ascii_end();
         let sender = c.p.id.clone();
         let parrot = self.rooms[i].parrot.as_ref().map(|p| p.profile.id.clone());
@@ -249,6 +258,12 @@ impl Hub {
         // Answering "all others" means answering everybody.
         let to = to.filter(|id| id != AGGREGATE_ID);
         self.announce(i, from, true);
+        if to.is_none() {
+            let r = &self.rooms[i];
+            let shown = text.map_or_else(|| r.cs.decode(ansi), str::to_owned);
+            let name = self.clients[&from].p.text[ON].clone();
+            self.chat.add(&r.cfg.name, &name, &sender, &shown);
+        }
         let room = self.rooms[i].id;
         for c in self.members(room).filter(|c| to.as_ref().is_none_or(|id| c.p.id == *id)) {
             if c.has(NO_MESSAGES) || c.int_flags & NO_SERVER_MESSAGES != 0 {
@@ -268,12 +283,12 @@ impl Hub {
     }
 
     /// A message from the server owner, sent by the web interface.
-    #[allow(dead_code)] // the web interface is still to come
     pub fn owner_message(&mut self, i: usize, text: &str) {
         let id = make_id(self.cfg.owner_email.as_bytes());
         let text: String = clean(text).chars().take(MAX_TEXT).collect();
         let room = &self.rooms[i];
         let ansi = room.cs.encode(&text);
+        self.chat.add(&room.cfg.name, "Server", &id, &text);
         let ansi = &ansi[..ansi.len().min(MAX_TEXT)];
         for c in self.members(room.id).filter(|c| !c.has(NO_MESSAGES) && c.int_flags & NO_SERVER_MESSAGES == 0) {
             let body = if c.has(UTF8) { text.as_bytes() } else { ansi };
@@ -305,6 +320,9 @@ impl Hub {
             }
             None => who,
         };
+        if on && list.iter().filter(|s| s.room == room).count() >= MAX_ENTRIES {
+            return false;
+        }
         if on {
             list.push(Sanction {
                 room: room.into(),
@@ -371,6 +389,7 @@ impl Hub {
         let kick = target.map(|c| c.cid);
         match old {
             Some(n) => drop(self.admins.remove(n)),
+            None if self.admins.iter().filter(|a| a.room == room).count() >= MAX_ENTRIES => return,
             None => {
                 let who = person_or_unknown(target);
                 self.admins.push(Admin { room: room.into(), id: id.into(), who, created: now_unix() });
@@ -393,6 +412,7 @@ impl Hub {
         }
         match old {
             Some(n) => drop(self.rights.remove(n)),
+            None if self.rights.iter().filter(|r| r.room == room).count() >= MAX_ENTRIES => return,
             None => {
                 let who = person_or_unknown(self.online_id(room, &make_id(email.as_bytes())));
                 self.rights.push(Right { room: room.into(), marked: false, email: email.clone(), who, created: now_unix() });

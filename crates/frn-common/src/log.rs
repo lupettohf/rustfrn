@@ -12,7 +12,8 @@ enum Out {
 
 pub struct Logger {
     out: Mutex<Out>,
-    recent: Mutex<std::collections::VecDeque<String>>,
+    /// The last lines and the number of all lines so far.
+    recent: Mutex<(u64, std::collections::VecDeque<String>)>,
 }
 
 const RECENT_LINES: usize = 500;
@@ -59,10 +60,11 @@ impl Logger {
             };
         }
         let mut r = self.recent.lock().unwrap_or_else(|e| e.into_inner());
-        if r.len() == RECENT_LINES {
-            r.pop_front();
+        if r.1.len() == RECENT_LINES {
+            r.1.pop_front();
         }
-        r.push_back(line);
+        r.1.push_back(line);
+        r.0 += 1;
     }
     /// Line without a timestamp (start-up banner).
     pub fn raw(&self, text: &str) {
@@ -75,9 +77,13 @@ impl Logger {
     pub fn error(&self, text: &str) {
         self.log(&format!("ERROR: {text}"));
     }
-    pub fn recent(&self, max: usize) -> Vec<String> {
+    /// The kept lines after line number `n`, and the number of the last one.
+    pub fn since(&self, n: u64) -> (u64, Vec<String>) {
         let r = self.recent.lock().unwrap_or_else(|e| e.into_inner());
-        r.iter().skip(r.len().saturating_sub(max)).cloned().collect()
+        // A number from before a restart can be too high: show everything.
+        let new = if n > r.0 { r.0 } else { r.0 - n };
+        let skip = r.1.len() - r.1.len().min(new as usize);
+        (r.0, r.1.iter().skip(skip).cloned().collect())
     }
     /// Reopens the file by name (after log rotation).
     pub fn reopen(&self) {

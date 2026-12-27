@@ -14,7 +14,7 @@ use crate::{
     sysman::{ManagerHandle, Verdict},
 };
 use bytes::Bytes;
-use frn_common::{charset::Charset, log::{escape, Logger}};
+use frn_common::{charset::Charset, log::Logger};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
@@ -94,6 +94,10 @@ pub struct Client {
     pub cache_seen: [u64; CACHE_SLOTS],
     pub last_speaker: Option<usize>,
     pub last_author: Option<usize>,
+    /// A manager or the owner's password has confirmed who this is.
+    pub proven: bool,
+    pub chat: Bucket,
+    commands: Bucket,
 }
 
 pub const CACHE_SLOTS: usize = 32;
@@ -165,6 +169,8 @@ pub struct Room {
     pub parrot: Option<Parrot>,
     pub cache: Vec<CacheSlot>,
     pub reported_count: Option<usize>,
+    /// Not before this will the client list be sent again.
+    pub list_after: Instant,
 }
 
 impl Room {
@@ -237,7 +243,48 @@ pub struct Hub {
     /// Work for the main loop after a configuration change.
     pub rebind: bool,
     pub resync_managers: bool,
+    pub refresh_web: bool,
+    /// Data files that differ from what is in memory, one bit each.
+    unsaved: u8,
+    save_at: Instant,
+    /// Limits and notices of rooms that are gone, should they come back.
+    pub parked: HashMap<String, (bool, bool, String)>,
+    pub chat: crate::web::Chat,
 }
+
+/// Everybody behind an IPv6 /64 counts as one address, as one subscriber can
+/// use all of it.
+pub fn origin(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(a) => IpAddr::V6((u128::from(a) >> 64 << 64).into()),
+        v4 => v4,
+    }
+}
+
+/// A budget of actions that fills up with time.
+#[derive(Clone)]
+pub struct Bucket {
+    left: f64,
+    at: Instant,
+}
+impl Bucket {
+    pub fn full(size: f64) -> Self {
+        Self { left: size, at: Instant::now() }
+    }
+    pub fn take(&mut self, per_sec: f64, size: f64) -> bool {
+        let now = Instant::now();
+        self.left = (self.left + (now - self.at).as_secs_f64() * per_sec).min(size);
+        self.at = now;
+        let ok = self.left >= 1.0;
+        if ok {
+            self.left -= 1.0;
+        }
+        ok
+    }
+}
+/// Messages and commands per second and in one burst.
+pub const CHAT_RATE: (f64, f64) = (5.0, 20.0);
+const COMMAND_RATE: (f64, f64) = (20.0, 200.0);
 
 /// Wall clock in Unix seconds.
 pub fn now_unix() -> i64 {
@@ -263,6 +310,11 @@ impl Rooms for RoomNames<'_> {
     fn charset(&self, name: &str) -> Charset {
         self.0.iter().find(|r| r.cfg.name == name).map_or_else(Charset::utf8, |r| r.cs.clone())
     }
+}
+
+/// Compares without telling by the time taken where the difference is.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 impl Hub {
@@ -291,6 +343,11 @@ impl Hub {
             stopping: None,
             rebind: false,
             resync_managers: false,
+            refresh_web: false,
+            unsaved: 0,
+            save_at: Instant::now(),
+            parked: HashMap::new(),
+            chat: Default::default(),
             cfg,
         };
         hub.publish_limits();
@@ -300,6 +357,8 @@ impl Hub {
     pub fn publish_limits(&mut self) {
         self.limits.handshake.store(self.cfg.handshake_timeout as u64, Relaxed);
         self.limits.activity.store(self.cfg.activity_timeout as u64, Relaxed);
+        self.limits.rate.store(self.cfg.max_per_address_rate as u64, Relaxed);
+        self.limits.window.store(self.address_window().as_secs(), Relaxed);
     }
 
     // ---- rooms -------------------------------------------------------
@@ -322,6 +381,7 @@ impl Hub {
             last_speech_end: None,
             cache: Vec::new(),
             reported_count: None,
+            list_after: Instant::now(),
         }
     }
 
@@ -365,6 +425,23 @@ impl Hub {
         }
     }
 
+    /// The role somebody really gets: more than an ordinary user only with the
+    /// proof that this server demands.
+    pub fn proven_role(&self, c: &Client, room: &Room) -> u8 {
+        let role = self.role_of(&c.p.email, &c.p.id, room);
+        let demanded = match role {
+            USER => false,
+            OWNER if !self.cfg.owner_password.is_empty() => true,
+            _ => self.cfg.proven_roles.unwrap_or(matches!(room.mode, ManagerMode::Light | ManagerMode::Frn)),
+        };
+        if demanded && !c.proven { USER } else { role }
+    }
+    fn is_proven(&self, c: &Client) -> bool {
+        let pw = &self.cfg.owner_password;
+        c.answers.iter().any(|a| matches!(a, Answer::Got(Verdict::Id(_))))
+            || !pw.is_empty() && c.p.email == self.cfg.owner_email && same(pw.as_bytes(), c.p.password.as_bytes())
+    }
+
     fn active(list: &[Sanction], room: &str, id: &str) -> bool {
         let now = now_unix();
         list.iter().any(|s| s.id == id && s.room == room && !s.expired(now))
@@ -386,15 +463,23 @@ impl Hub {
 
     /// Why this person cannot be in the room, apart from connection limits.
     pub fn refuse(&self, cid: Cid, p: &Profile, role: u8, room: &Room) -> Option<(&'static str, Cause)> {
-        let mates = || self.clients.values().filter(|c| c.cid != cid && c.room == room.id && c.phase != Phase::Hello);
+        let mates = || self.clients.values().filter(|c| {
+            // Whoever a manager is still checking may be an impostor.
+            c.cid != cid && c.room == room.id && !matches!(c.phase, Phase::Hello | Phase::Manager(_))
+        });
         if mates().count() >= room.cfg.max_clients {
             return Some(("BLOCK", Cause::MaxClients));
         }
         if mates().any(|c| c.p.id == p.id) {
             return Some((self.dupl_answer(), Cause::ServerDupl));
         }
-        let call = |p: &Profile| p.text[ON].split(',').next().unwrap_or("").trim().to_lowercase();
-        if room.cfg.opts.uniq_callsign && mates().any(|c| call(&c.p) == call(p)) {
+        // Clients with and without Unicode see different names: compare both.
+        let calls = |p: &Profile| {
+            [p.text[ON].clone(), room.cs.decode(&p.ansi[ON])]
+                .map(|n| n.split(',').next().unwrap_or("").trim().to_lowercase())
+        };
+        let own = calls(p);
+        if room.cfg.opts.uniq_callsign && mates().any(|c| calls(&c.p).iter().any(|n| own.contains(n))) {
             return Some((self.dupl_answer(), Cause::ServerDupl));
         }
         if role == USER && self.is_blocked(&room.cfg.name, &p.id) {
@@ -468,7 +553,7 @@ impl Hub {
         }
         let now = Instant::now();
         let window = self.address_window();
-        let a = self.addresses.entry(addr.ip()).or_default();
+        let a = self.addresses.entry(origin(addr.ip())).or_default();
         a.open += 1;
         while a.recent.front().is_some_and(|t| now - *t > window) {
             a.recent.pop_front();
@@ -516,6 +601,9 @@ impl Hub {
             cache_seen: [0; CACHE_SLOTS],
             last_speaker: None,
             last_author: None,
+            proven: false,
+            chat: Bucket::full(CHAT_RATE.1),
+            commands: Bucket::full(COMMAND_RATE.1),
         });
         if too_fast {
             self.drop_client(cid, Cause::TooFastConnections, "");
@@ -541,7 +629,7 @@ impl Hub {
         let room = c.room;
         self.stop_if_speaking(cid);
         let Some(c) = self.clients.remove(&cid) else { return };
-        if let Some(a) = self.addresses.get_mut(&c.addr.ip()) {
+        if let Some(a) = self.addresses.get_mut(&origin(c.addr.ip())) {
             a.open = a.open.saturating_sub(1);
         }
         self.manager_left(&c);
@@ -599,6 +687,9 @@ impl Hub {
                 }
             }
             Phase::Login(_) | Phase::Online => {
+                if l != b"P" && !c.commands.take(COMMAND_RATE.0, COMMAND_RATE.1) {
+                    return;
+                }
                 if let Err(cause) = self.client_command(cid, l) {
                     let extra = if cause == Cause::InvalidCommand {
                         format!(" WRONG_CMD=`{}`", excerpt(l))
@@ -615,7 +706,7 @@ impl Hub {
         let mut h = match proto::parse_hello(l, &self.cfg) {
             Ok(h) => h,
             Err(Refusal::Close(cause)) => {
-                return self.drop_client(cid, cause, &format!(": {}", mask_password(&excerpt(l))));
+                return self.drop_client(cid, cause, &format!(": {}", excerpt(l)));
             }
             Err(Refusal::Block(first)) => {
                 self.reply_refused(cid, &first, "BLOCK", None);
@@ -667,8 +758,22 @@ impl Hub {
         let Some(i) = self.ri(c.room) else {
             return self.drop_client(cid, Cause::TerminatedByServer, "");
         };
+        let proven = self.is_proven(c);
+        let Some(c) = self.clients.get_mut(&cid) else { return };
+        c.proven = proven;
+        let c = &self.clients[&cid];
+        let role = self.proven_role(c, &self.rooms[i]);
+        if role != c.role {
+            self.log_client(c, "WARNING: login without the rights of this address: it is not confirmed");
+        }
+        let Some(c) = self.clients.get_mut(&cid) else { return };
+        c.role = role;
+        let c = &self.clients[&cid];
         if let Err((al, cause)) = self.judge(c, &self.rooms[i]) {
             return self.reject(cid, al, cause);
+        }
+        if let Some(cause) = c.over_limit.filter(|_| !Self::privileged(&self.rooms[i].cfg.opts, role)) {
+            return self.drop_client(cid, cause, "");
         }
         // Someone else may have taken the place meanwhile.
         if let Some((al, cause)) = self.refuse(cid, &c.p, c.role, &self.rooms[i]) {
@@ -705,10 +810,11 @@ impl Hub {
         if verdicts.len() < asked || verdicts.is_empty() || verdicts.iter().any(ok) {
             return Ok(());
         }
-        if Self::privileged(&room.cfg.opts, c.role) {
+        let has = |v: Verdict| verdicts.iter().any(|a| **a == Answer::Got(v.clone()));
+        // Privileges are for those who know their password.
+        if Self::privileged(&room.cfg.opts, c.role) && !has(Wrong) {
             return Ok(());
         }
-        let has = |v: Verdict| verdicts.iter().any(|a| **a == Answer::Got(v.clone()));
         Err(if has(Dupl) {
             (self.dupl_answer(), Cause::ManagerDupl)
         } else if has(Wrong) {
@@ -800,7 +906,7 @@ impl Hub {
         if room.id == c.room || c.back.is_some() && secs.is_some() {
             return Err("DENIED");
         }
-        let role = self.role_of(&c.p.email, &c.p.id, room);
+        let role = self.proven_role(c, room);
         if self.refuse(cid, &c.p, role, room).is_some() {
             return Err("DENIED");
         }
@@ -872,14 +978,17 @@ impl Hub {
     }
 
     /// Disconnects clients that do not read what is sent to them.
-    fn drop_slow_clients(&mut self) {
-        let limit = |c: &Client| {
-            let Some(i) = self.ri(c.room) else { return self.cfg.room.output_buffer_limit };
-            let room = &self.rooms[i];
-            // A full list may be in the queue, so big rooms are allowed more.
-            let list: usize = room.list.iter().map(|e| e.v0.len()).sum();
-            room.cfg.opts.output_buffer_limit + list * room.cfg.opts.output_buffer_factor as usize
-        };
+    pub fn drop_slow_clients(&mut self) {
+        // A full list may be in the queue, so big rooms are allowed more.
+        let limits: HashMap<u32, usize> = self
+            .rooms
+            .iter()
+            .map(|r| {
+                let list: usize = r.list.iter().map(|e| e.v0.len()).sum();
+                (r.id, r.cfg.opts.output_buffer_limit + list * r.cfg.opts.output_buffer_factor as usize)
+            })
+            .collect();
+        let limit = |c: &Client| limits.get(&c.room).copied().unwrap_or(self.cfg.room.output_buffer_limit);
         let slow: Vec<Cid> = self.clients.values().filter(|c| c.out.queued() > limit(c)).map(|c| c.cid).collect();
         slow.into_iter().for_each(|cid| self.drop_client(cid, Cause::Bandwidth, ""));
     }
@@ -996,6 +1105,7 @@ impl Hub {
                 ok: self.cfg.log_data.then(|| format!("Owner is saved: {}", self.cfg.owner_file.display())),
                 fail: "Saving owner: ",
                 script: None,
+                bit: 0,
             });
         }
     }
@@ -1028,7 +1138,27 @@ impl Hub {
 
     // ---- persistence ---------------------------------------------------
 
+    /// Marks a file for saving, which happens at most once a second.
     pub fn save(&mut self, f: File) {
+        self.unsaved |= 1 << f as u8;
+    }
+
+    pub fn save_changes(&mut self, now: bool) {
+        // Files that could not be written are tried again.
+        self.unsaved |= self.saver.failed();
+        if self.unsaved == 0 || !now && (self.save_at > Instant::now() || self.saver.busy()) {
+            return;
+        }
+        self.save_at = Instant::now() + Duration::from_secs(1);
+        for f in [File::Mutes, File::Blocks, File::Admins, File::Modes, File::Rights, File::Notices] {
+            if self.unsaved & 1 << f as u8 != 0 {
+                self.write_file(f);
+            }
+        }
+        self.unsaved = 0;
+    }
+
+    fn write_file(&mut self, f: File) {
         let names = RoomNames(&self.rooms);
         let cfg = &self.cfg;
         let (path, data, title, fail, key) = match f {
@@ -1070,7 +1200,7 @@ impl Hub {
             }
         });
         let ok = cfg.log_data.then(|| format!("{title} saved: {}", path.display()));
-        self.saver.push(Job::Save { path: path.clone(), data, ok, fail, script });
+        self.saver.push(Job::Save { path: path.clone(), data, ok, fail, script, bit: 1 << f as u8 });
     }
 
     /// Replaces one kind of data from a file. Returns whether lines were dropped.
@@ -1080,6 +1210,8 @@ impl Hub {
             store::load(p, n)
         }
         let now = now_unix();
+        // What is in the file now counts, not what was still to be written.
+        self.unsaved &= !(1 << f as u8);
         Ok(match f {
             File::Admins => {
                 let (v, d) = get(path, &names)?;
@@ -1131,21 +1263,6 @@ impl Hub {
     }
 }
 
-/// Hides the password in a logged handshake.
-fn mask_password(s: &str) -> String {
-    let mut out = s.to_owned();
-    if let (Some(a), Some(b)) = (out.find("<PW>"), out.find("</PW>")) {
-        if a + 4 <= b {
-            out.replace_range(a + 4..b, "***");
-        }
-    }
-    if let Some(a) = out.find("<U8TF>") {
-        let b = out.find("</U8TF>").filter(|b| *b > a).unwrap_or(out.len());
-        out.replace_range(a + 6..b, "***");
-    }
-    escape(&out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1153,5 +1270,16 @@ mod tests {
     fn passwords_are_not_logged() {
         let s = mask_password("CT:<EA>a</EA><PW>secret</PW><U8TF>1006a@b.it106secret</U8TF>");
         assert!(!s.contains("secret"), "{s}");
+        let cut = "CT:<PW>secret</PW><EA>x</EA><PW>secret".to_owned();
+        assert_eq!(proto::excerpt(cut.as_bytes()), "CT:<PW>***</PW><EA>x</EA><PW>***");
+    }
+
+    #[test]
+    fn budgets() {
+        let mut b = Bucket::full(3.0);
+        assert_eq!((0..10).filter(|_| b.take(0.1, 3.0)).count(), 3);
+        let o = |a: &str| origin(a.parse().unwrap());
+        assert_eq!(o("2001:db8:1:2:3::4"), o("2001:db8:1:2::"));
+        assert_ne!(o("2001:db8:1:2::"), o("2001:db8:1:3::"));
     }
 }

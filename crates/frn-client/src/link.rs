@@ -132,6 +132,7 @@ impl Core {
             self.net.work = false;
             self.net.reset_target(&self.cfg.clone());
             self.log.log("Work: Stopped");
+            self.voice.silence();
             self.disconnect(false);
         }
     }
@@ -175,10 +176,15 @@ impl Core {
         self.net.state = State::Connecting;
         self.net.gen += 1;
         let (gen, tx) = (self.net.gen, self.tx.clone());
-        std::thread::spawn(move || {
+        self.net.since = Instant::now();
+        let run = move || {
             let r = net::login(&c, &t, &password, crate::VERSION);
             let _ = tx.send(Event::Login(gen, Box::new(r)));
-        });
+        };
+        if let Err(e) = std::thread::Builder::new().spawn(run) {
+            self.log.error(&format!("Connecting: {e}"));
+            self.reconnect_pause(self.cfg.server.reconnect_interval);
+        }
     }
 
     fn dynamic_password(&self, host: &str) -> Option<String> {
@@ -217,10 +223,27 @@ impl Core {
         self.net.clients.clear();
         self.net.count = 0;
         let (gen, tx) = (self.net.gen, self.tx.clone());
-        std::thread::spawn(move || {
-            let why = incoming.run(|m| tx.send(Event::Net(gen, m)).is_ok());
+        let run = move || {
+            let why = incoming.run(|m, size| {
+                if tx.send(Event::Net(gen, m)).is_err() {
+                    return false;
+                }
+                if size < 16_384 {
+                    return true;
+                }
+                // Large messages one at a time, or the queue would take all memory.
+                let (done, wait) = std::sync::mpsc::channel::<()>();
+                tx.send(Event::Call(Box::new(move |_| drop(done)))).is_ok() && {
+                    let _ = wait.recv();
+                    true
+                }
+            });
             let _ = tx.send(Event::NetEnd(gen, why));
-        });
+        };
+        if let Err(e) = std::thread::Builder::new().spawn(run) {
+            self.log.error(&format!("Connecting: {e}"));
+            self.connection_lost();
+        }
     }
 
     fn save_backup(&self, info: &Info) {
@@ -379,9 +402,20 @@ impl Core {
         if self.net.probe_at.is_some_and(|t| now >= t) {
             self.net.probe_at = None;
             let (c, tx, gen) = (self.cfg.clone(), self.tx.clone(), self.net.probe_gen);
-            std::thread::spawn(move || {
+            let run = move || {
                 let _ = tx.send(Event::Probe(gen, net::probe(&c.internet, &c.server.main)));
-            });
+            };
+            if std::thread::Builder::new().spawn(run).is_err() {
+                self.net.probe_at = Some(now + Duration::from_secs(self.cfg.server.check_interval));
+            }
+        }
+        if matches!(self.net.state, State::Connecting | State::LoggingIn) {
+            let i = &self.cfg.internet;
+            let connect = i.connect_timeout + i.proxy.as_ref().map_or(0, |p| p.connect_timeout);
+            if now - self.net.since > Duration::from_secs(60 + connect) {
+                self.log.log("Login takes too long");
+                self.connection_lost();
+            }
         }
         let max = self.cfg.server.session_max_time;
         if max > 0 && self.net.online() && now - self.net.since > Duration::from_secs(max as u64) && self.voice.idle() {
@@ -546,7 +580,14 @@ impl Core {
         let d = self.cfg.system.rx_delimiter;
         let kind = if private { "Private" } else { "Public" };
         self.log.log(&format!("{kind} message from: {}", who.log_fields(d)));
-        text.iter().for_each(|l| self.log.log(&format!("> {l}")));
+        for l in text.iter().take(20) {
+            self.log.log(&format!("> {}", l.chars().take(1000).collect::<String>()));
+        }
+        if text.len() > 20 {
+            self.log.log(&format!("> ... {} more lines", text.len() - 20));
+        }
+        let name = if who.callsign.is_empty() { from } else { &who.callsign };
+        self.chat.add(name, from, &text.join("\n"), private, from == self.net.info.id);
         let c = self.cfg.clone();
         if let Some(s) = &c.message.hook_script {
             let args = [
@@ -602,6 +643,10 @@ impl Core {
             self.log.log(&format!("Sent private message to: {}", self.person(to).log_fields(self.cfg.system.rx_delimiter)));
         }
         self.log.log(&format!(">> {text}"));
+        // Public messages come back from the server, if they are received at all.
+        if !to.is_empty() || !self.cfg.server.messages_from_server {
+            self.chat.add(&self.cfg.auth.callsign.clone(), to, &text, !to.is_empty(), true);
+        }
     }
 }
 

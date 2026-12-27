@@ -21,6 +21,12 @@ pub struct Speaker {
     announced: bool,
 }
 
+impl Speaker {
+    pub fn secs(&self) -> u64 {
+        self.started.elapsed().as_secs()
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum ParrotState {
     Idle,
@@ -137,10 +143,6 @@ impl Hub {
         }
         c.send(own);
         self.start_speech(i, cid);
-        if let Some(c) = self.clients.get_mut(&cid) {
-            c.media_ms = 0;
-            c.media_since = Instant::now();
-        }
     }
 
     fn start_speech(&mut self, i: usize, cid: Cid) {
@@ -286,6 +288,13 @@ impl Hub {
         let now = Instant::now();
         for i in 0..self.rooms.len() {
             self.parrot_tick(i, now);
+            // Also for those who hold the channel without sending anything.
+            let o = &self.rooms[i].cfg.opts;
+            let Some(s) = &self.rooms[i].speaker else { continue };
+            if s.cid != PARROT_CID && o.speech_limit && now - s.started >= Duration::from_secs(o.max_speech_time as u64) {
+                self.end_speech(i);
+                continue;
+            }
             let Some(s) = &mut self.rooms[i].speaker else { continue };
             let gap = Duration::from_secs(1);
             if s.cid == PARROT_CID || now - s.last_audio < gap || now - s.last_fill < gap {

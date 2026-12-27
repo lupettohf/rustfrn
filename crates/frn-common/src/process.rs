@@ -23,6 +23,36 @@ pub fn alive(pid: i32) -> bool {
     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+/// Writes our PID and keeps the file locked, which tells others that the
+/// process is really this program and not a later one with the same number.
+/// The lock lasts as long as the returned file.
+pub fn claim_pid(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    if !lock(&f) {
+        return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "in use by another process"));
+    }
+    f.set_len(0)?;
+    writeln!(f, "{}", std::process::id())?;
+    Ok(f)
+}
+
+fn lock(f: &std::fs::File) -> bool {
+    // SAFETY: the descriptor is open for the time of the call.
+    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// Whether the PID belongs to a running program of ours.
+pub fn running(path: &Path, pid: i32) -> bool {
+    alive(pid) && std::fs::File::open(path).is_ok_and(|f| !lock(&f))
+}
+
 pub enum Daemon {
     Parent(i32),
     Child(std::fs::File),

@@ -3,11 +3,11 @@ use crate::{
     config::Config,
     core::{Core, Event},
     lists::encode_v1,
-    net::{flag, packed_int},
+    net::{flag, line_until, packed_int},
 };
 use frn_common::{chan::{put_str, Args}, log::Logger, value::{format_time, IpVersion}};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufReader, Write},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     os::fd::AsRawFd,
     sync::{
@@ -15,10 +15,10 @@ use std::{
         mpsc::{sync_channel, SyncSender},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-const MAX_REQUEST: u64 = 65_536;
+const MAX_REQUEST: usize = 65_536;
 
 /// The one listener of the amplitude port.
 #[derive(Clone, Default)]
@@ -67,11 +67,14 @@ impl Listeners {
                     if busy.swap(true, Ordering::AcqRel) {
                         return refuse(s);
                     }
-                    let (tx, busy) = (tx.clone(), busy.clone());
-                    std::thread::spawn(move || {
+                    let (tx, done) = (tx.clone(), busy.clone());
+                    let run = move || {
                         serve(&s, &tx, timeout);
+                        done.store(false, Ordering::Release);
+                    };
+                    if std::thread::Builder::new().spawn(run).is_err() {
                         busy.store(false, Ordering::Release);
-                    });
+                    }
                 });
             }
         }
@@ -95,17 +98,20 @@ impl Listeners {
     fn listen(&mut self, what: &str, a: SocketAddr, log: &Arc<Logger>, show: bool, f: impl Fn(TcpStream) + Send + 'static) {
         let name = format!("{what}: {a}");
         self.names.push(name.clone());
-        let (stop, log) = (self.stop.clone(), log.clone());
-        std::thread::spawn(move || {
-            let mut complained = false;
+        let (stop, errors, log) = (self.stop.clone(), log, log.clone());
+        let run = move || {
+            let mut failures = 0;
             while !stop.load(Ordering::Relaxed) {
                 let l = match TcpListener::bind(a) {
                     Ok(l) => l,
                     Err(e) => {
-                        if !std::mem::replace(&mut complained, true) {
+                        // After a change of the settings the former listener
+                        // may need a moment to end.
+                        failures += 1;
+                        if failures == 2 {
                             log.error(&format!("Start listening: {name}: {e}"));
                         }
-                        std::thread::sleep(Duration::from_secs(1));
+                        std::thread::sleep(Duration::from_millis(if failures == 1 { 300 } else { 1000 }));
                         continue;
                     }
                 };
@@ -124,7 +130,10 @@ impl Listeners {
                 }
                 return;
             }
-        });
+        };
+        if let Err(e) = std::thread::Builder::new().spawn(run) {
+            errors.error(&format!("Start listening: {what}: {e}"));
+        }
     }
 
     pub fn stop(&mut self, log: &Logger, show: bool) {
@@ -142,13 +151,7 @@ fn refuse(mut s: TcpStream) {
 fn serve(s: &TcpStream, tx: &SyncSender<Event>, timeout: Duration) {
     let _ = s.set_read_timeout(Some(timeout));
     let _ = s.set_write_timeout(Some(timeout));
-    let mut line = Vec::new();
-    if BufReader::new(s.take(MAX_REQUEST)).read_until(b'\n', &mut line).is_err() || line.pop() != Some(b'\n') {
-        return;
-    }
-    if line.last() == Some(&b'\r') {
-        line.pop();
-    }
+    let Ok(line) = line_until(&mut BufReader::new(s), MAX_REQUEST, Some(Instant::now() + timeout)) else { return };
     let (reply, answer) = sync_channel(1);
     if tx.send(Event::Request(line, reply)).is_ok() {
         if let Ok(a) = answer.recv_timeout(Duration::from_secs(5)) {
@@ -382,7 +385,7 @@ impl Core {
                 let to = a.str()?;
                 // The time is coded like a length, with nothing following.
                 let hex = std::str::from_utf8(a.0).ok()?;
-                let hex = if hex.len() > 2 { &hex[2..] } else { hex };
+                let hex = if hex.len() > 2 { hex.get(2..)? } else { hex };
                 let secs = u64::from_str_radix(hex, 16).ok()?;
                 if !self.net.has(flag::MOVE_CLIENT) {
                     return Some(Reply::Error("NOSUPPORT"));

@@ -1,0 +1,206 @@
+# See frn_web::settings for the format.
+= Account | Who this station is on the FRN network.
+[Auth]
+~EMailAddress | text | | E-mail address |
+~Password | secret | | Password | The static password that the system manager sent by e-mail.
+~DynamicPassword | secret | | Dynamic password | Only if a server asks for one.
+~Callsign | text | | Callsign |
+~OperatorName | text | | Name |
+~Country | text | | Country |
+~City | text | | City |
+~CityPart | text | | Part of the city |
+~BandChannel | text | | Band and channel | For example 433500 #88.5
+~Description | text | | Description |
+~ClientType | choice GATEWAY,GW=Radio gateway / CROSSLINK,CL=Crosslink / PCONLY,PC=PC only | GATEWAY | Type of station |
+~CharsetName | text | | Character set | For servers without Unicode, for example WINDOWS-1252.
+
+= Server | Where to connect.
+[Server]
+~ServerAddress | text | | Address |
+~ServerPort | port | | Port |
+~Network | text | | Room |
+~VisibleStatus | choice AVAILABLE,AV,0=Available / NOTAVAILABLE,NA,1=Not available / ABSENT,AB,AS,2=Absent | AVAILABLE | Status shown to others |
+ConnectOnStart | bool | Yes | Connect when the program starts |
+~SessionMaxTime | time | 0 | Longest session | Reconnects afterwards. 0: no limit.
+~ServerReconnectInterval | int 3000..300000 ms | 5000 | Reconnect after |
+~ServerReconnectCount | int 2..10 | 3 | Attempts before using the backup server |
+~BackupServerMode | choice YES,Y=The one the main server names / FORCED,F=The one set here / NONE,NO,N=None | YES | Backup server |
+~CheckServerInterval | int 1..86400 s | 10 | Check whether the main server is back |
+~ForcedBackupServerAddress | text | | Own backup server: address |
+~ForcedBackupServerPort | port | | Own backup server: port |
+~ForcedBackupServerNetwork | text | | Own backup server: room |
+
+= Protocol | What the client asks the server for.
+~ProtoMessagesFromServer | bool | No | Receive text messages | Without it, the server sends no messages to this client at all.
+~ProtoListFormat | choice DIFF,DIFFERENCE,3=Changes only / FULL,1=Always the whole list | FULL | Client list |
+~ProtoSpeakerInfo | bool | No | Details of the speaker |
+~ProtoShortFrames | bool | No | Short audio frames | Less delay if the server supports them.
+~ProtoClientVersion | bool | Yes | Tell the server this program's version |
+~TxStartGap | int 0..2000 ms | 0 | Silence before a transmission |
+~RxAlignEnabled | bool | No | Buffer sound before playing |
+~RxAlignTime | int 400..1000 ms | 600 | Buffered time |
+
+= Internet | Proxy and timeouts.
+[Internet]
+~ProxyType | choice NONE,NO=None / HTTP,H=HTTP / SOCKS4,S4=SOCKS 4 / SOCKS5,S5=SOCKS 5 / SYSTEM,SYS=As set for the system | NONE | Proxy |
+~ProxyAddress | text | | Proxy address |
+~ProxyPort | port | | Proxy port |
+~ProxyUsername | text | | Proxy user |
+~ProxyPassword | secret | | Proxy password |
+~ProxyConnectTimeout | int 1..20 s | 5 | Time to connect through the proxy |
+~ConnectTimeout | int 1..30 s | 10 | Time to connect |
+~ActivityTimeout | int 3..30 s | 8 | Silence before reconnecting |
+~PreferIPv4 | bool | Yes | Prefer IPv4 |
+~OnlyPrefered | bool | No | Use only the preferred version |
+[Manager]
+ManagerAddress | text | sysman.lpd-net.ru | System manager | For registering and dynamic passwords.
+ManagerPort | port | 10025 | System manager port |
+
+= Messages | Automatic answers to private messages.
+[Message]
+PrivateAutoResponse | text | | Answer | Empty: none.
+LoopProtection | bool | Yes | Answer the same message only once |
+LoopProtectionTime | int 10..86400 s | 60 | Within |
+!MessageHookScript | text | | Script: message received |
+
+= Radio | How the client switches the transmitter and notices the receiver.
+[Radio]
+~PTT | wire | | Transmitter (PTT) | For example COM:/dev/ttyS0:RTS:N or CM108:/dev/hidraw0:GPIO3:N
+~COS | wire | | Receiver has a signal (COS) | For example VOX:5:VOX:N or CM108:/dev/hidraw0:VOLDN:N
+~LIGHT | wire | | Light: carrier or transmission |
+~CONNECT | wire | | Light: connected |
+~STATIC | wire | | Always on |
+~PttEnabled | bool | Yes | Use the transmitter |
+~CosEnabled | bool | Yes | Listen to the receiver |
+~CarrierCatchTime | int 0..60000 ms | 0 | Signal counts after |
+~CarrierLostTime | int 0..60000 ms | 0 | Signal is gone after |
+~InitCarrierProtectTime | int 0..60000 ms | 0 | First signal counts after |
+~SquelchSettlingTime | int 1..10000 ms | 1 | Ignore the receiver after transmitting for |
+~CTCSSWakeTime | int 0..1000 ms | 0 | Silence before sound | Lets the other radio open its squelch.
+~CourtesyDelay | int 0..2000 ms | 0 | Delay of the courtesy tone |
+~PttMaxTime | int 10..3600 s | 600 | Longest transmission | The transmitter is switched off after this time in any case, and stays off until the server has been quiet for 10 seconds. |
+~ResetCosDetectorOnTxReject | bool | No | Ask again after a refusal |
+~ResetCosDetectorOnTxRejectDelay | int 100..60000 ms | 500 | Ask again after |
+~RxCarrierDetection | bool | No | Let the radio interrupt the server |
+
+= DTMF | Commands from the radio.
+[Audio]
+~InDtmfEnabled | bool | No | Decode tones |
+~InDtmfSilenceThreshold | int 0..32767 | 800 | Quietest tone |
+~InDtmfQualityThreshold | int 5..100 | 25 | Purity of tones |
+~InDtmfFactor | int 1..20 | 1 | Length factor |
+[Radio]
+~!DtmfCommands | text | | Commands | Can start programs.
+~DtmfTimeout | int 1..60 s | 15 | Longest input |
+~DtmfCommandReconnectInterval | int 500..300000 ms | 2000 | Reconnect after a change of room |
+
+= Sound input | From the receiver.
+[Audio]
+~InDevice | device | | Device |
+~InSampleRate | int 4000..192000 Hz | 44100 | Sample rate |
+~InQuality | choice NONE,0=None / LOW,1=Low / MEDIUM,2=Medium / HIGH,3=High / SUPER,4=Best | SUPER | Conversion quality |
+~InFactor | int 1..5 | 2 | Block length factor |
+~InGainK | num 0.01..100 | 1 | Gain |
+~InAgcEnabled | bool | No | Automatic gain |
+~InAgcLevel | int 50..95 % | 90 | Automatic gain: level |
+~InAgcMaxGain | int 0..60 dB | 0 | Automatic gain: at most |
+~InHpfEnabled | bool | No | High-pass filter | Removes CTCSS tones and hum.
+~InHpfFreq | int 300..500 Hz | 300 | High-pass frequency |
+~InHpfOrder | int 5..40 | 40 | High-pass order |
+~InPreCapturedTime | int 0..1000 ms | 0 | Also send the time before the signal |
+~InCaptureAfterApproval | bool | No | Begin only when the server has agreed |
+
+= Sound output | To the transmitter.
+[Audio]
+~OutDevice | device | | Device |
+~OutSampleRate | int 4000..192000 Hz | 44100 | Sample rate |
+~OutQuality | choice NONE,0=None / LOW,1=Low / MEDIUM,2=Medium / HIGH,3=High / SUPER,4=Best | SUPER | Conversion quality |
+~OutFactor | int 1..5 | 2 | Block length factor |
+~OutGainK | num 0.001..100 | 1 | Gain |
+~OutAgcEnabled | bool | No | Automatic gain |
+~OutAgcLevel | int 50..95 % | 90 | Automatic gain: level |
+~OutAgcMaxGain | int 0..60 dB | 0 | Automatic gain: at most |
+~OutHpfEnabled | bool | No | High-pass filter |
+~OutHpfFreq | int 300..500 Hz | 300 | High-pass frequency |
+~OutHpfOrder | int 5..40 | 40 | High-pass order |
+~OutBufferLimitTime | int 400..3000 ms | 1200 | Most sound waiting |
+~GsmPassMode | bool | No | Pass sound on without processing |
+
+= Signals | Short sounds on the radio.
+[Sounds]
+EnableCourtesy | bool | Yes | After own transmissions |
+EnableCourtesyEmptyNet | bool | No | The same in an empty room |
+EnableRoger | bool | Yes | After others have spoken |
+EnableNoConnection | bool | Yes | No connection |
+EnableReject | bool | Yes | Transmission refused |
+EnableError | bool | Yes | Error |
+EnableConnect | bool | No | Connected |
+EnableDisconnect | bool | No | Disconnected |
+EnableRadioBOT | bool | No | Beginning of an own transmission |
+EnableServerBOT | bool | No | Beginning of a received transmission |
+EnableServerEOT | bool | No | End of a received transmission |
+ReaderGainK | num 0.01..100 | 1 | Loudness |
+
+= Time signal | Plays a recording at the full hour, or more often.
+[Hours]
+Enabled | bool | No | Time signal |
+Interval | int 2..1440 min | 60 | Every |
+TimeRange | text | | Only between | For example 0800-2200
+Correction | int -86400..86400 s | 0 | Clock correction |
+GuardTime | int 60..300 s | 120 | No announcements before it for |
+!Dir | text | hours | Folder |
+
+= Announcements | Plays recordings from a folder from time to time.
+[Informer]
+Enabled | bool | No | Announcements |
+Interval | time | 900 | Every |
+Mode | choice SEQUENCE,0=In turn / RANDOM,1=At random | SEQUENCE | Order |
+SilenceEnabled | bool | No | Also when it is quiet |
+SilenceInterval | time | 300 | Quiet for |
+TimeRange | text | | Only between | For example 0800-2200
+!Dir | text | informer | Folder |
+
+= Recorder | Saves what is said.
+[Recorder]
+Enabled | bool | No | Recorder |
+Direction | choice BOTH,0=Both / SERVER,1=From the server / RADIO,2=From the radio | BOTH | What |
+FileNameFormat | choice LONG,0=Long / SHORT,1=Short | LONG | File names |
+MaxRecordTime | int 60..86400 s | 3600 | Longest recording |
+!Dir | text | recorder | Folder |
+!Script | text | | Script: recording finished |
+
+= Logging | What ends up in the log file.
+[System]
+LogClientList | choice NONE,OFF,NO,0=Nothing / NUMBER,1=Number / FULL,2=Full / ID,3=Full with IDs | NUMBER | Client list |
+LogCarrier | bool | Yes | Signals of the receiver |
+LogTx | bool | Yes | Own transmissions |
+LogRx | bool | Yes | Received transmissions |
+LogPtt | bool | No | Switching of the transmitter |
+LogControlSound | bool | Yes | Short sounds |
+LogExternalSound | bool | Yes | Recordings played |
+LogDtmfTones | bool | Yes | DTMF tones |
+LogDtmfCommands | bool | Yes | DTMF commands |
+LogAudioErrors | bool | Yes | Sound card errors |
+LogRecorder | bool | Yes | Recorder |
+LogExec | bool | Yes | Started scripts |
+LogReconnectPause | bool | Yes | Pauses before reconnecting |
+LogCheckServer | bool | Yes | Checks of the main server |
+LogBackupServerMode | bool | Yes | Use of the backup server |
+LogKeepalive | bool | No | Signs of life |
+LogTiming | bool | No | Timing |
+LogChannelCommands | bool | No | Commands from the command line |
+
+= Files, scripts and command channel | Settings that can run programs or write files. They take effect here only if the configuration file allows it.
+[Server]
+!RxTxHookScript | text | | Script: transmission begins or ends |
+!InvalidStaticPasswordScript | text | | Script: password refused |
+[Audio]
+!AudioDeadScript | text | | Script: sound card does not respond |
+!AudioNotFoundScript | text | | Script: sound card is missing |
+[Sounds]
+!SoundsDir | text | sounds | Folder of the signals |
+[Command]
+!CommandEnabled | bool | No | Command channel | For the command line; it has no password, but is only reachable from this machine.
+!CommandPort | port | 10022 | Command channel port |
+!AmplitudeEnabled | bool | No | Amplitude port |
+!AmplitudePort | port | 10020 | Amplitude port number |

@@ -20,6 +20,8 @@ use std::{
 /// Sound that has not arrived for this long means the speaker has finished.
 const RX_GAP: Duration = Duration::from_millis(600);
 const MAX_JOBS: usize = 50;
+/// After `PttMaxTime` the server must be quiet for this long.
+const PTT_REST: Duration = Duration::from_secs(10);
 
 /// Decides from the raw wire state when a carrier begins and ends.
 pub struct Carrier {
@@ -123,6 +125,11 @@ pub struct Voice {
     deferred: Option<dtmf::Command>,
     pub last_activity: Instant,
     pub level: f32,
+    /// Since when the transmitter is on without a pause of a second.
+    keyed: Option<Instant>,
+    released: Option<Instant>,
+    /// The transmitter was on for too long: last sound since then.
+    overrun: Option<Instant>,
 }
 
 impl Voice {
@@ -143,14 +150,33 @@ impl Voice {
             deferred: None,
             last_activity: now,
             level: 0.0,
+            keyed: None,
+            released: None,
+            overrun: None,
+        }
+    }
+    /// Drops everything that waits to be played.
+    pub fn silence(&mut self) {
+        self.jobs.clear();
+        if let Some(p) = &mut self.play {
+            p.clips.clear();
+            p.current = None;
+        }
+        if let Some(r) = &mut self.rx {
+            r.queue.clear();
+            r.ended = true;
         }
     }
     pub fn transmitting(&self) -> bool {
         self.tx.is_some()
     }
-    #[allow(dead_code)] // for the web interface
     pub fn receiving(&self) -> Option<&Person> {
         self.rx.as_ref().map(|r| &r.who)
+    }
+    /// How long the current transmission has lasted.
+    pub fn over_secs(&self) -> Option<u64> {
+        let since = self.tx.as_ref().map(|t| t.started).or(self.rx.as_ref().map(|r| r.started));
+        since.map(|t| t.elapsed().as_secs())
     }
     /// Sound waiting to be sent or played.
     pub fn buffered_ms(&self) -> usize {
@@ -420,7 +446,7 @@ impl Core {
         self.voice.last_activity = Instant::now();
         if t.approved {
             let me = self.myself();
-            self.hook("TXSTOP", &me, t.blocks * 40);
+            self.hook("TXSTOP", &me, t.blocks.saturating_mul(40));
             self.finish_recording(t.rec, 'R', &me);
         }
     }
@@ -475,6 +501,10 @@ impl Core {
             self.voice.jobs.extend(reject);
         }
         if self.no_sound.contains(&who.id) {
+            return;
+        }
+        if let Some(t) = &mut self.voice.overrun {
+            *t = Instant::now();
             return;
         }
         if self.voice.rx.as_ref().is_some_and(|r| r.who != who) {
@@ -560,12 +590,13 @@ impl Core {
         if u64::from(r.blocks) * 40 >= self.cfg.informer.silence_time {
             self.voice.last_activity = Instant::now();
         }
-        self.hook("RXSTOP", &r.who, r.blocks * 40);
+        self.hook("RXSTOP", &r.who, r.blocks.saturating_mul(40));
         self.finish_recording(r.rec, 'S', &r.who);
         let id = if r.who.id.is_empty() { "-" } else { &r.who.id };
         let file = self.roger_table.roger_sound(id);
         let roger = self.clip(Sound::Roger, file);
-        if let Some(p) = &mut self.voice.play {
+        // Speakers may change faster than their roger sounds can be played.
+        if let Some(p) = self.voice.play.as_mut().filter(|p| p.clips.len() < 3) {
             p.clips.extend(roger);
         }
     }
@@ -604,6 +635,7 @@ impl Core {
         if self.ptt_enabled {
             self.set_wires(|w| w.ptt_on = true);
         }
+        self.voice.keyed.get_or_insert_with(Instant::now);
         self.audio.send(Cmd::Play(id));
     }
 
@@ -741,12 +773,38 @@ impl Core {
         }
     }
 
+    /// Switches the transmitter off once it has been on for too long, whatever
+    /// the server sends.
+    fn limit_ptt(&mut self, now: Instant) {
+        let v = &mut self.voice;
+        if v.overrun.is_some_and(|t| now - t > PTT_REST) {
+            v.overrun = None;
+        }
+        if v.play.is_some() {
+            v.released = None;
+        } else if now - *v.released.get_or_insert(now) > Duration::from_secs(1) {
+            v.keyed = None;
+        }
+        if v.keyed.is_none_or(|t| now - t < Duration::from_secs(self.cfg.radio.ptt_max)) {
+            return;
+        }
+        v.silence();
+        v.overrun = Some(now);
+        v.keyed = None;
+        self.log.error(&format!("PTT was on for {} s: switched off", self.cfg.radio.ptt_max));
+        self.rx_finished();
+        self.voice.silence();
+        self.audio.send(Cmd::Abort);
+        self.play_ended();
+    }
+
     pub fn voice_tick(&mut self, now: Instant) {
+        self.limit_ptt(now);
         self.tx_tick(now);
         if self.voice.rx.as_ref().is_some_and(|r| r.last.elapsed() > RX_GAP) {
             self.poke();
         }
-        if self.voice.play.is_some() || self.voice.tx.is_some() {
+        if self.voice.play.is_some() || self.voice.tx.is_some() || self.voice.overrun.is_some() {
             return;
         }
         let v = &self.voice;
@@ -788,7 +846,9 @@ impl Core {
                     let mut c = (*self.cfg).clone();
                     c.sounds.list[s as usize].1 = true;
                     let clip = sounds::clip(&c, s, None, |e| self.log.error(&e));
-                    self.voice.jobs.extend(clip);
+                    if self.voice.jobs.len() < MAX_JOBS {
+                        self.voice.jobs.extend(clip);
+                    }
                 }
                 a if a.deferred() => {
                     if show {

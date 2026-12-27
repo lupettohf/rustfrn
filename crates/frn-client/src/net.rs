@@ -15,9 +15,12 @@ use std::{
 pub const LONG: usize = 325;
 pub const SHORT: usize = 65;
 pub const MAX_TEXT: usize = 500;
-/// More list entries than this mean a broken or hostile server.
-const MAX_ITEMS: usize = 65_536;
-const MAX_LINE: u64 = 16_384;
+const MAX_ITEMS: usize = lists::MAX_ITEMS;
+const MAX_LINE: usize = 16_384;
+/// Limits one message, whatever it consists of.
+const MAX_MESSAGE: usize = 4 << 20;
+/// Time for the answer to our greeting.
+const LOGIN_TIME: Duration = Duration::from_secs(30);
 
 pub mod flag {
     pub const DIFF: u32 = 3;
@@ -435,16 +438,38 @@ fn parse_info(l: &[u8], cs: &Charset) -> Info {
 type Reader = BufReader<TcpStream>;
 
 fn line(r: &mut Reader) -> io::Result<Vec<u8>> {
+    line_until(r, MAX_LINE, None)
+}
+
+/// Reads one line. The time of the socket starts anew with every byte, so
+/// `end` limits the whole.
+pub fn line_until(r: &mut impl BufRead, max: usize, end: Option<Instant>) -> io::Result<Vec<u8>> {
     let mut l = Vec::new();
-    r.by_ref().take(MAX_LINE).read_until(b'\n', &mut l)?;
-    if l.pop() != Some(b'\n') {
-        let kind = if l.len() + 1 >= MAX_LINE as usize { io::ErrorKind::InvalidData } else { io::ErrorKind::UnexpectedEof };
-        return Err(kind.into());
+    loop {
+        if end.is_some_and(|t| Instant::now() > t) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let b = match r.fill_buf() {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            b => b?,
+        };
+        if b.is_empty() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let at = b.iter().position(|c| *c == b'\n');
+        let n = at.unwrap_or(b.len());
+        if l.len() + n > max {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        l.extend(&b[..n]);
+        r.consume(n + usize::from(at.is_some()));
+        if at.is_some() {
+            if l.last() == Some(&b'\r') {
+                l.pop();
+            }
+            return Ok(l);
+        }
     }
-    if l.last() == Some(&b'\r') {
-        l.pop();
-    }
-    Ok(l)
 }
 
 /// Connects and logs in. Lists follow through `Session::run`.
@@ -458,8 +483,9 @@ pub fn login(c: &Config, t: &Target, password: &str, version: &str) -> Result<Se
     let mut w = s;
     w.write_all(&hello(c, &t.network, password, version)).map_err(failed)?;
     let mut r = BufReader::with_capacity(16_384, clone);
-    let first = line(&mut r).map_err(failed)?;
-    let l = line(&mut r).map_err(failed)?;
+    let end = Some(Instant::now() + LOGIN_TIME);
+    let first = line_until(&mut r, MAX_LINE, end).map_err(failed)?;
+    let l = line_until(&mut r, MAX_LINE, end).map_err(failed)?;
     let bad = |what: &str| ConnectError::Failed(format!("Invalid server response: {what}: \"{}\"", lists::shown(&l)));
     let sv = lists::tag(&l, "SV").ok_or_else(|| bad("No server version tag"))?;
     if std::str::from_utf8(sv).ok().and_then(|v| v.trim().parse::<i64>().ok()).is_none() {
@@ -487,14 +513,15 @@ pub fn login(c: &Config, t: &Target, password: &str, version: &str) -> Result<Se
     w.write_all(&o).map_err(failed)?;
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(256);
     let stream = w.try_clone().map_err(failed)?;
-    std::thread::spawn(move || {
+    let writer = move || {
         for b in rx {
             if w.write_all(&b).is_err() {
                 let _ = w.shutdown(Shutdown::Both);
                 break;
             }
         }
-    });
+    };
+    std::thread::Builder::new().spawn(writer).map_err(failed)?;
     Ok(Session { info, link: Link { tx, stream }, r, cs: c.auth.charset.clone() })
 }
 
@@ -509,21 +536,34 @@ pub struct Session {
 pub struct Incoming {
     r: Reader,
     cs: Charset,
+    /// Bytes of the lists in the current message.
+    size: usize,
 }
 
 impl Session {
     pub fn split(self) -> (Info, Link, Incoming) {
-        (self.info, self.link, Incoming { r: self.r, cs: self.cs })
+        (self.info, self.link, Incoming { r: self.r, cs: self.cs, size: 0 })
     }
 }
 
 impl Incoming {
-    /// Delivers messages until the connection ends; returns the reason.
-    pub fn run(mut self, mut f: impl FnMut(Msg) -> bool) -> String {
+    /// Delivers messages with their size until the connection ends; returns
+    /// the reason. A server that sends much more than the protocol needs is
+    /// read slowly, so that it cannot flood log, scripts or lists.
+    pub fn run(mut self, mut f: impl FnMut(Msg, usize) -> bool) -> String {
+        const RATE: f64 = 60.0;
+        const BURST: f64 = 1000.0;
+        let (mut credit, mut last) = (BURST, Instant::now());
         loop {
+            self.size = 0;
             match self.next() {
                 Ok(m) => {
-                    if !f(m) {
+                    credit = (credit + last.elapsed().as_secs_f64() * RATE).min(BURST) - 1.0 - self.size as f64 / 2000.0;
+                    last = Instant::now();
+                    if credit < 0.0 {
+                        std::thread::sleep(Duration::from_secs_f64((-credit / RATE).min(5.0)));
+                    }
+                    if !f(m, self.size) {
                         return String::new();
                     }
                 }
@@ -548,7 +588,16 @@ impl Incoming {
     }
     fn lines(&mut self) -> io::Result<Vec<Vec<u8>>> {
         let n = self.count()?;
-        (0..n).map(|_| line(&mut self.r)).collect()
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let l = line(&mut self.r)?;
+            self.size += l.len() + 32;
+            if self.size > MAX_MESSAGE {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Message is too long"));
+            }
+            out.push(l);
+        }
+        Ok(out)
     }
     fn index(&mut self) -> io::Result<u16> {
         let mut b = [0; 2];
@@ -690,8 +739,9 @@ pub fn probe(net: &Internet, t: &Target) -> Result<(), String> {
     s.write_all(b"CT:<VX>2014004</VX><EA>@</EA><PW></PW><ON></ON><CL>2</CL><BC>PC Only</BC><DS></DS><NN></NN><CT></CT><NT></NT>\r\n")
         .map_err(|e| error_text(&e))?;
     let mut r = BufReader::new(s);
-    line(&mut r).map_err(|e| error_text(&e))?;
-    let l = line(&mut r).map_err(|e| error_text(&e))?;
+    let end = Some(Instant::now() + LOGIN_TIME);
+    line_until(&mut r, MAX_LINE, end).map_err(|e| error_text(&e))?;
+    let l = line_until(&mut r, MAX_LINE, end).map_err(|e| error_text(&e))?;
     if lists::tag(&l, "AL").is_some() { Ok(()) } else { Err("Invalid server response".into()) }
 }
 
@@ -720,6 +770,14 @@ mod tests {
     fn challenge() {
         assert_eq!(kp_answer(b"123456").unwrap(), "70204");
         assert!(kp_answer(b"12x").is_none());
+    }
+    #[test]
+    fn lines_have_limits() {
+        let get = |b: &[u8], end| line_until(&mut &b[..], 8, end).map_err(|e| e.kind());
+        assert_eq!(get(b"abc\r\nx", None).unwrap(), b"abc");
+        assert_eq!(get(b"123456789\n", None), Err(io::ErrorKind::InvalidData));
+        assert_eq!(get(b"abc", None), Err(io::ErrorKind::UnexpectedEof));
+        assert_eq!(get(b"abc\n", Some(Instant::now() - Duration::from_secs(1))), Err(io::ErrorKind::TimedOut));
     }
     #[test]
     fn number_coding() {

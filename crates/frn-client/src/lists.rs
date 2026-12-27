@@ -150,10 +150,13 @@ pub fn edit(line: &[u8]) -> Option<Edit> {
     })
 }
 
+/// More entries than this mean a broken or hostile server.
+pub const MAX_ITEMS: usize = 10_000;
+
 /// Applies one edit; false when it does not fit the list.
 pub fn apply(list: &mut Vec<Person>, e: Edit) -> bool {
     match e {
-        Edit::Insert(i, p) if i <= list.len() => list.insert(i, p),
+        Edit::Insert(i, p) if i <= list.len() && list.len() < MAX_ITEMS => list.insert(i, p),
         Edit::Replace(i, p) if i < list.len() => list[i] = p,
         Edit::Delete(i, n) if i.checked_add(n).is_some_and(|e| e <= list.len()) => drop(list.drain(i..i + n)),
         Edit::Flags(i, f) if i < list.len() => set_flags(&mut list[i], f),

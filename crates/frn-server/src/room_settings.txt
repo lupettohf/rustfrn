@@ -1,0 +1,41 @@
+= Room
+[Room]
+OwnerEMail | text | | Owners | E-mail addresses, separated by commas.
+MaxClients | int 1..65533 | 65533 | Most clients |
+Hidden | bool | No | Hidden | Not in the list of rooms; can still be entered by name.
+CharsetName | text | | Character set | Empty: as set for the server.
+AccessInfoMode | choice ORIGINAL,O,0=While access is limited / ALWAYS,A,1=Always / NEVER,N,2=Never | ORIGINAL | Show the notice |
+UniqCallsign | bool | | Callsigns must be unique |
+ClientSessionMaxTime | time | | Longest session |
+= Speech
+MaxSpeechTime | int 10..1800 s | | Longest over |
+SpeechLimit | bool | | Tell clients the longest over |
+SpeechPause | int 0..10000 ms | | Pause between overs |
+QuarantineTime | int 0..4000 ms | | Pause for the last speaker |
+ShortFrames | bool | | Short audio frames |
+OutputBufferLimit | int 4096..16777216 bytes | | Send buffer per client |
+OutputBufferFactor | int 1..10 | | Buffer factor for slow clients |
+= Access and moderation
+ManagerMode | choice STANDALONE,S,0=None: every password is accepted / NOTIFY,N,1=Announce only / LIGHT,L,2=Check, but let users in if unreachable / FRN,F,3=Check always | | System manager |
+ManagersMask | int 0..15 | 15 | Managers used | Sum of 1, 2, 4 and 8 for the managers 1 to 4.
+AlwaysAllowServerOwner | bool | | The server owner always gets in |
+AlwaysAllowNetworkOwner | bool | | Room owners always get in |
+AlwaysAllowAdmin | bool | | Admins always get in |
+TempMuteBlock | bool | | Temporary mutes and blocks |
+LevelMuteBlock | bool | | Only the same or a higher role can lift them |
+ExactMuteBlock | bool | | Only their creator can lift them |
+LogAdmin | bool | | Log actions of admins |
+LogClientLevel | int 0..7 | | Log detail about clients |
+ServerInfo | bool | | Tell clients about this server |
+NetChangeInfo | bool | | Tell clients when they are moved |
+= Parrot | Repeats what it hears, for testing the own audio.
+ParrotEnable | bool | No | Parrot |
+ParrotStartStopEnable | bool | No | Can be started and stopped by message |
+ParrotMuteEnable | bool | No | Also repeats muted clients |
+ParrotMessageDisable | bool | No | Sends no messages |
+ParrotMaxRecordTime | int 10..300 s | 120 | Longest recording |
+ParrotPause | int 100..10000 ms | 2000 | Pause before the answer |
+ParrotRepeatCount | int 1..50 | 1 | Repetitions |
+!ParrotPrefixFileName | text | | Sound before the answer |
+ParrotPrefixMaxTime | int 0..30 s | 10 | Longest sound before the answer |
+ParrotPrefixRepeatEach | bool | No | Play it before each repetition |

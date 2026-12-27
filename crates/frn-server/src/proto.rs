@@ -1,7 +1,6 @@
 //! Client protocol: handshake parsing, extension flags and list records.
 use crate::{cause::Cause, config::Config};
 use frn_common::{chan::{put_str, Args}, charset::Charset, id};
-use std::borrow::Cow;
 
 pub const LONG: usize = 325;
 pub const SHORT: usize = 65;
@@ -110,7 +109,12 @@ pub fn tag<'a>(t: &[(&str, &'a [u8])], k: &str) -> Option<&'a [u8]> {
 /// Appends `<K>value</K>`.
 pub fn put_tag(o: &mut Vec<u8>, name: &str, value: impl AsRef<[u8]>) {
     o.extend(format!("<{name}>").bytes());
-    o.extend_from_slice(value.as_ref());
+    // Text from people must not be able to begin or end a tag.
+    o.extend(value.as_ref().iter().map(|b| match b {
+        b'<' => b'(',
+        b'>' => b')',
+        b => *b,
+    }));
     o.extend(format!("</{name}>").bytes());
 }
 
@@ -223,8 +227,26 @@ fn cut(b: &[u8], n: usize) -> &[u8] {
 }
 
 /// The start of a received line, for log messages.
-pub fn excerpt(line: &[u8]) -> Cow<'_, str> {
-    String::from_utf8_lossy(cut(line, 200))
+/// The beginning of a line for the log, without passwords.
+pub fn excerpt(line: &[u8]) -> String {
+    mask_password(&String::from_utf8_lossy(line)).chars().take(200).collect()
+}
+
+/// Hides everything secret in a handshake, even in a damaged one.
+pub fn mask_password(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some((a, end)) = [("<PW>", "</PW>"), ("<U8TF>", "</U8TF>")]
+        .iter()
+        .filter_map(|(open, end)| Some((rest.find(open)? + open.len(), *end)))
+        .min()
+    {
+        out.push_str(&rest[..a]);
+        out.push_str("***");
+        rest = rest[a..].find(end).map_or("", |b| &rest[a + b..]);
+    }
+    out.push_str(rest);
+    frn_common::log::escape(&out)
 }
 
 pub fn parse_hello(line: &[u8], cfg: &Config) -> Result<Hello, Refusal> {

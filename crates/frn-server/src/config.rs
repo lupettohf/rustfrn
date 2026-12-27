@@ -99,6 +99,11 @@ pub struct Config {
     pub present_address: String,
     pub present_port: u16,
     pub owner_email: String,
+    /// Needed for the rights of the owner, if set.
+    pub owner_password: String,
+    /// Whether other roles need a manager's confirmation; by default where a
+    /// manager is used.
+    pub proven_roles: Option<bool>,
     pub server_version: i64,
     pub last_client_version: i64,
     pub listen: Vec<(u16, IpVersion)>,
@@ -145,6 +150,7 @@ pub struct Config {
     pub command_port: u16,
     pub command_log_level: i64,
     pub managers: Vec<ManagerConfig>,
+    pub web: frn_web::WebConfig,
     /// Problems found while reading, already worded for the user.
     pub warnings: Vec<String>,
 }
@@ -344,6 +350,8 @@ impl Config {
             present_address,
             present_port,
             owner_email,
+            owner_password: s.text("ServerOwnerPassword"),
+            proven_roles: s.str("RolesNeedConfirmation").and_then(|v| parse_bool(&v)),
             server_version,
             last_client_version: s.int("LastClientVersion", 2_014_004, 1, 9_999_999),
             listen,
@@ -400,6 +408,7 @@ impl Config {
             command_port: c.str("CommandPort").and_then(|v| parse_port(&v)).unwrap_or(10023),
             command_log_level: c.raw_int("CommandLogLevel").unwrap_or(0).max(0),
             managers,
+            web: frn_web::WebConfig::from_ini(ini, cwd.join(path), data_dir.join("web-password.txt"), 8024)?,
             warnings,
         };
         if cfg.managers.is_empty() && cfg.room.manager_mode != ManagerMode::Standalone {

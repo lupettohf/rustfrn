@@ -101,6 +101,35 @@ impl IntFlags {
     }
 }
 
+/// The lines of the file: client, room and flags.
+pub fn entries(text: &str) -> Vec<(String, String, String)> {
+    text.lines().filter_map(entry).collect()
+}
+fn entry(line: &str) -> Option<(String, String, String)> {
+    let line = line.trim_start_matches('\u{feff}').trim();
+    if line.starts_with(['#', ';']) {
+        return None;
+    }
+    let (who, rest) = line.split_once(char::is_whitespace)?;
+    let (net, rest) = take_name(rest.trim_start())?;
+    Some((who.into(), net, rest.split(['#', ';']).next().unwrap_or("").trim().into()))
+}
+
+/// Sets the flags of a client in a room; empty flags remove the entry.
+pub fn change(text: &str, client: &str, room: &str, flags: &str) -> String {
+    let id_of = |w: &str| if id::is_valid_id(w.as_bytes()) { w.to_owned() } else { id::make_id(w.as_bytes()) };
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|l| !entry(l).is_some_and(|(w, n, _)| id_of(&w) == client && n.to_lowercase() == room.to_lowercase()))
+        .map(str::to_owned)
+        .collect();
+    if !flags.is_empty() {
+        let quoted = room.replace('"', "\"\"");
+        lines.push(if room == "*" { format!("{client} * {flags}") } else { format!("{client} \"{quoted}\" {flags}") });
+    }
+    lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect()
+}
+
 fn take_name(s: &str) -> Option<(String, &str)> {
     let Some(q) = s.strip_prefix('"') else {
         return s.split_once(char::is_whitespace).map(|(n, r)| (n.to_owned(), r));
@@ -139,6 +168,15 @@ mod tests {
         assert_eq!(f.get("Other", &id("o@g.com")), 0x20);
         assert_eq!(f.get("My network name", &id("svx@y.ru")), 0x20);
         assert_eq!(IntFlags::parse("\na@b.c Nope NOLIST", rooms).unwrap_err(), "line 2: Unknown network: Nope");
+    }
+    #[test]
+    fn editing() {
+        let id = id::make_id(b"a@b.c");
+        let t = change("# x\na@b.c \"My \"\"Net\"\"\" SVX # why\n", &id, "*", "NOLIST");
+        assert_eq!(entries(&t).len(), 2);
+        let t = change(&t, &id, "My \"Net\"", "SVX,NOLIST");
+        assert_eq!(entries(&t)[1], (id.clone(), "My \"Net\"".into(), "SVX,NOLIST".into()));
+        assert_eq!(change(&change(&t, &id, "*", ""), &id, "my \"net\"", ""), "# x\n");
     }
     #[test]
     fn abbreviations() {

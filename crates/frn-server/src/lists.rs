@@ -9,7 +9,7 @@ use crate::{
 };
 use bytes::Bytes;
 use frn_common::{chan::put_str, charset::Charset};
-use std::collections::HashSet;
+use std::{collections::HashSet, time::{Duration, Instant}};
 
 /// Stands for everybody else in aggregated lists; a constant of the original.
 pub const AGGREGATE_ID: &str = "I7WN7xG0VyfTNRcCUV+GrwTC";
@@ -73,7 +73,8 @@ impl Hub {
     pub fn send_lists(&mut self, i: usize) {
         let id = self.rooms[i].id;
         let new_viewer = self.members(id).any(|c| !c.list_synced);
-        if !self.rooms[i].dirty && !new_viewer {
+        let now = Instant::now();
+        if !self.rooms[i].dirty && !new_viewer || now < self.rooms[i].list_after {
             return;
         }
         let new = self.build_list(&self.rooms[i]);
@@ -84,6 +85,11 @@ impl Hub {
         let n = room.list.len();
         let v0_body: Bytes = room.list.iter().flat_map(|e| e.v0.iter().copied()).collect::<Vec<_>>().into();
         let (steps, diff) = diff_ops(&old, &room.list);
+        // A list for everybody grows with the square of the room: send it less
+        // often then, for about 2 MB per second at most.
+        let cost = (v0_body.len() * n) as u64;
+        self.rooms[i].list_after = now + Duration::from_micros(cost / 2).min(Duration::from_secs(5));
+        let room = &self.rooms[i];
         for c in self.clients.values_mut().filter(|c| c.room == id && c.online()) {
             let fresh = !std::mem::replace(&mut c.list_synced, true);
             if !fresh && !changed {

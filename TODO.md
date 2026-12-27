@@ -18,8 +18,8 @@ Commit only at milestones; run the control check (build, tests, comparison with 
 - [x] **Milestone commit + control check**
 
 ## 3. Security audit
-- [ ] Audit both programs, malformed-input tests, fixes
-- [ ] **Milestone commit + control check**
+- [x] Audit both programs, malformed-input tests, fixes
+- [x] **Milestone commit + control check**
 
 ## 4. Web UI (server and client)
 - [ ] Status, client lists, moderation, messages, logs
@@ -37,8 +37,14 @@ Commit only at milestones; run the control check (build, tests, comparison with 
   - [ ] Settings that name scripts or file paths are not editable from the web UI unless
         explicitly enabled in the config file, because they can run programs on the machine
   - [ ] Passwords are write-only: never sent back to the browser
+- [ ] **Works behind a reverse proxy** (web UI and REST API): sub-path or own host name, HTTPS at the
+      proxy, real client address from trusted proxies only; examples for nginx, Caddy and Apache
+- [ ] **REST API, server and client**: optional, on/off switch in each config file
+  - [ ] Access tokens with scopes (status, clients, chat, moderate, control, settings), revocable
+  - [ ] Public scopes that need no token, for example for a status page; none unless configured
+  - [ ] Request limits; the list of endpoints is part of the API
 - [ ] **Milestone commit + control check**
 
 ## 5. Second security check
-- [ ] Re-audit with the web UI: login, sessions, CSRF, injection, access from the network
+- [ ] Re-audit with the web UI and REST API: tokens and scopes, proxy headers, login, sessions, CSRF, injection, access from the network
 - [ ] **Final commit + control check**

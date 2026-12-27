@@ -184,6 +184,8 @@ pub struct Radio {
     pub lost_time: u64,
     pub init_protect: u64,
     pub courtesy_delay: u64,
+    /// Seconds after which the transmitter is switched off in any case.
+    pub ptt_max: u64,
     pub settling: u64,
     pub dtmf_commands: String,
     pub dtmf_timeout: u64,
@@ -332,6 +334,7 @@ pub struct Config {
     pub hours: Hours,
     pub informer: Informer,
     pub recorder: Recorder,
+    pub web: frn_web::WebConfig,
 }
 
 /// Case-insensitive prefix match against a list of names, or their index.
@@ -654,6 +657,7 @@ impl Config {
             lost_time: w.int("CarrierLostTime", 0, 0, 60_000) as u64,
             init_protect: w.int("InitCarrierProtectTime", 0, 0, 60_000) as u64,
             courtesy_delay: w.int("CourtesyDelay", 0, 0, 2000) as u64,
+            ptt_max: w.int("PttMaxTime", 600, 10, 3600) as u64,
             settling: w.int("SquelchSettlingTime", 1, 1, 10_000) as u64,
             dtmf_commands: w.text("DtmfCommands"),
             dtmf_timeout: w.pos("DtmfTimeout", 15, 1, 60),
@@ -754,7 +758,8 @@ impl Config {
             script: e.path("Script"),
             max_time: e.pos("MaxRecordTime", 3600, 60, 86_400),
         };
-        Ok(Self { path, auth, internet, server, manager, message, command, system, radio, audio, sounds, hours, informer, recorder })
+        let web = frn_web::WebConfig::from_ini(ini, path.clone(), write_dir.join("web-password.txt"), 8022)?;
+        Ok(Self { web, path, auth, internet, server, manager, message, command, system, radio, audio, sounds, hours, informer, recorder })
     }
 }
 

@@ -261,8 +261,18 @@ pub fn truncate(s: &str, max: usize) -> &str {
 }
 
 /// Returns the records and whether any line had to be dropped.
+/// Reads a file that somebody else may have named: only ordinary ones, and
+/// not without limit.
+pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    let m = std::fs::metadata(path)?;
+    if !m.is_file() || m.len() > 64 << 20 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file of this kind"));
+    }
+    std::fs::read(path)
+}
+
 pub fn load<R: Record>(path: &Path, rooms: &dyn Rooms) -> std::io::Result<(Vec<R>, bool)> {
-    let data = std::fs::read(path)?;
+    let data = read(path)?;
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
     let (mut out, mut dropped) = (Vec::new(), false);
     for line in data.split(|b| *b == b'\n') {
