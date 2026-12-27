@@ -1,0 +1,16 @@
+[package]
+name = "frn-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+alsa = "0.9"
+alsa-sys = "0.3"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+frn-common = { path = "../frn-common" }
+getrandom = "0.3"
+libc = "0.2"
+
+[lints]
+workspace = true
