@@ -93,7 +93,8 @@ pub fn start(cfg: &WebConfig, app: Arc<dyn App>, log: Arc<Logger>) -> Option<Han
     let shared = Arc::new(OnceLock::new());
     let handle = Handle { cfg: cfg.clone(), web: shared.clone(), stop: Some(stop) };
     let cfg = cfg.clone();
-    std::thread::spawn(move || {
+    let errors = log.clone();
+    let run = move || {
         let auth = match Auth::new(cfg.clone()) {
             Ok(a) => a,
             Err(e) => return log.error(&format!("Web interface is off: {e}")),
@@ -114,28 +115,35 @@ pub fn start(cfg: &WebConfig, app: Arc<dyn App>, log: Arc<Logger>) -> Option<Han
         rt.block_on(async move {
             let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
             let router = router(web.clone());
-            for a in listen {
-                tokio::spawn(listener(a, router.clone(), slots.clone(), web.log.clone()));
-            }
+            let start = |a| tokio::spawn(listener(a, router.clone(), slots.clone(), web.log.clone()));
+            let listeners: Vec<_> = listen.into_iter().map(start).collect();
             let _ = stopped.await;
+            // Frees the ports for the successor.
+            listeners.iter().for_each(tokio::task::JoinHandle::abort);
             // Lets the answer to the request that caused this get out.
             tokio::time::sleep(Duration::from_millis(300)).await;
         });
         rt.shutdown_timeout(Duration::from_millis(200));
-    });
+    };
+    if let Err(e) = std::thread::Builder::new().name("web".into()).spawn(run) {
+        errors.error(&format!("Web interface is off: {e}"));
+        return None;
+    }
     Some(handle)
 }
 
 async fn listener(a: SocketAddr, router: Router, slots: Arc<Semaphore>, log: Arc<Logger>) {
-    let mut complained = false;
+    let mut tries = 0u32;
     let l = loop {
         match tokio::net::TcpListener::bind(a).await {
             Ok(l) => break l,
+            // A predecessor may need a moment to let go of the port.
             Err(e) => {
-                if !std::mem::replace(&mut complained, true) {
+                tries = tries.saturating_add(1);
+                if tries == 10 {
                     log.error(&format!("Web interface: {a}: {e}"));
                 }
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                tokio::time::sleep(Duration::from_millis(if tries < 10 { 100 } else { 5000 })).await;
             }
         }
     };
@@ -173,6 +181,9 @@ fn router(web: Arc<Web>) -> Router {
         .route("/style.css", get(|| async { asset("text/css; charset=utf-8", include_str!("../assets/style.css")) }))
         .route("/ui.js", get(|| async { asset("text/javascript; charset=utf-8", include_str!("../assets/ui.js")) }))
         .route("/app.js", get(script))
+        .route("/it.json", get(|| async { asset("application/json", include_str!("../assets/it.json")) }))
+        .route("/de.json", get(|| async { asset("application/json", include_str!("../assets/de.json")) }))
+        .route("/fr.json", get(|| async { asset("application/json", include_str!("../assets/fr.json")) }))
         .route("/icon.svg", get(|| async { asset("image/svg+xml", include_str!("../assets/icon.svg")) }))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
@@ -185,7 +196,14 @@ fn router(web: Arc<Web>) -> Router {
     // Outside the router, because the path decides about the route.
     Router::new().fallback(move |req: Request<Body>| {
         let (app, base) = (app.clone(), web.cfg.base.clone());
-        async move { tower_call(app, strip_base(req, &base)).await }
+        async move {
+            // The addresses in the page are relative to the folder.
+            if !base.is_empty() && req.uri().path() == base {
+                let to = format!("{base}/");
+                return (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, to)]).into_response();
+            }
+            tower_call(app, strip_base(req, &base)).await
+        }
     })
 }
 

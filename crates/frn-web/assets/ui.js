@@ -1,6 +1,36 @@
 // Shared by the pages of server and client. Texts from the network only ever
 // become text nodes, never markup.
 
+// ---- languages
+
+// English is in the code; the other languages are files that translate it.
+const LANGUAGES = { en: 'English', it: 'Italiano', de: 'Deutsch', fr: 'Français' };
+const stored = () => { try { return localStorage.getItem('frn-language'); } catch { return null; } };
+export const lang = [stored(), ...navigator.languages.map((l) => l.slice(0, 2).toLowerCase())].find((l) => l in LANGUAGES) || 'en';
+document.documentElement.lang = lang;
+let texts = {};
+if (lang !== 'en') {
+  try { texts = await (await fetch(`${lang}.json`)).json(); } catch { /* then in English */ }
+}
+
+/** Translates; {0}, {1}… stand for the further arguments. */
+export function tr(text, ...args) {
+  return (texts[text] ?? text).replace(/\{(\d)\}/g, (_, i) => args[i]);
+}
+
+// Answers of the program come in English with the values filled in.
+const patterns = Object.keys(texts).filter((k) => k.includes('{0}'))
+  .map((k) => [new RegExp(`^${k.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{\d\}/g, '(.*)')}$`, 's'), k])
+  .sort((a, b) => b[1].length - a[1].length);
+function message(text) {
+  if (texts[text]) return texts[text];
+  for (const [re, k] of patterns) {
+    const m = re.exec(text);
+    if (m) return tr(k, ...m.slice(1).map((v) => texts[v] ?? v));
+  }
+  return text;
+}
+
 // ---- drawing
 
 export function h(tag, props, ...children) {
@@ -37,6 +67,7 @@ const SHAPES = {
   radio: 'M12 12v8M8 15a5.5 5.5 0 0 1 0-7M16 15a5.5 5.5 0 0 0 0-7M5.5 17.5a9 9 0 0 1 0-12M18.5 17.5a9 9 0 0 0 0-12',
   people: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3.5 19a5.5 5.5 0 0 1 11 0M16 5.3a3 3 0 0 1 0 5.4M17 14a5.5 5.5 0 0 1 3.5 5',
   plus: 'M12 5v14M5 12h14',
+  globe: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM4 12h16M12 4c-5 5-5 11 0 16M12 4c5 5 5 11 0 16',
   reset: 'M5 5v5h5M5.5 10a7 7 0 1 1-.5 4',
 };
 export function icon(name) {
@@ -97,12 +128,12 @@ export async function post(path, body) {
       credentials: 'same-origin',
     });
   } catch {
-    throw Object.assign(new Error('The program does not answer.'), { offline: true });
+    throw Object.assign(new Error(tr('The program does not answer.')), { offline: true });
   }
   const v = await r.json().catch(() => ({}));
   if (r.ok) return v;
   if (r.status === 401 && path !== 'login') signedOut();
-  throw Object.assign(new Error(v.error || `Error ${r.status}`), { status: r.status });
+  throw Object.assign(new Error(v.error ? message(v.error) : tr('Error {0}', r.status)), { status: r.status });
 }
 export const call = (method, args) => post(`call/${method}`, args);
 
@@ -133,29 +164,42 @@ export async function act(what, done) {
 export function span(s) {
   s = Math.max(0, Math.floor(s));
   const d = Math.floor(s / 86400), hours = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60;
-  if (d) return `${d} d ${hours} h`;
-  if (hours) return `${hours} h ${m} min`;
-  if (m) return `${m} min`;
+  if (d) return `${d} ${tr('d')} ${hours} h`;
+  if (hours) return tr('{0} h {1} min', hours, m);
+  if (m) return tr('{0} min', m);
   return `${s} s`;
 }
 export const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
 export function when(unix) {
   const d = new Date(unix * 1000), today = new Date().toDateString() === d.toDateString();
-  return d.toLocaleString([], today ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' });
+  return d.toLocaleString(lang, today ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' });
 }
-export const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+/** `many` contains {0} for the number. */
+export const count = (n, one, many) => (n === 1 ? tr(one) : tr(many, n));
 
 // ---- parts of pages
 
+export const describe = (c) => [c.city, c.country, c.band].filter(Boolean).join(', ');
+const TYPES = ['Crosslink', tr('Gateway'), 'PC'];
+/** Table cell with a client: who, from where, with what. */
+export function client(c, more) {
+  const state = ['', tr('not available'), tr('absent')][c.status];
+  return h('td', null, h('div.call', null, c.callsign || tr('(no callsign)')), h('div.soft.small', null, describe(c)),
+    h('div.soft.small', null, [c.description, TYPES[c.type] ?? 'PC', state].filter(Boolean).join(' · ')), more);
+}
+
 /** The strip that shows who is on the air. */
 export function air({ kind, what, who, secs, limit, from }) {
-  return h('section.air', { class: kind || 'idle', 'aria-label': 'On the air' },
+  return h('section.air', { class: kind || 'idle', 'aria-label': tr('On the air') },
     h('div.what', null, what),
     h('div.what.from', null, from || ''),
     h('div.who', null, who),
     h('div.time.num', null, secs === undefined || secs === null ? '' : clock(secs)),
-    kind && limit ? h('progress', { max: limit, value: Math.min(secs, limit), 'aria-label': `of at most ${clock(limit)}` }) : null);
+    kind && limit ? h('progress', { max: limit, value: Math.min(secs, limit), 'aria-label': tr('of at most {0}', clock(limit)) }) : null);
 }
+
+/** Heading of a column that disappears when there is little room. */
+export const head = (cls, text) => h(`th.${cls}`, { scope: 'col' }, text);
 
 export function table(heads, rows, empty) {
   if (!rows.length) return h('p.empty', null, empty);
@@ -170,16 +214,16 @@ export function messages(list, onsend, hint) {
     const f = ev.target, text = f.elements.text.value.trim();
     if (text && await act(() => onsend(text))) f.reset();
   };
-  return h('section.panel', { 'aria-label': 'Messages' },
-    h('div.bar', null, h('h2', null, 'Messages')),
+  return h('section.panel', { 'aria-label': tr('Messages') },
+    h('div.bar', null, h('h2', null, tr('Messages'))),
     list.length
       ? h('ul.chat', { 'data-stick': '1' }, list.map((m) => h('li', null,
-        h('span.call', null, m.from), m.private ? ' ' : null, m.private ? h('span.tag', null, 'private') : null,
+        h('span.call', null, m.from), m.private ? ' ' : null, m.private ? h('span.tag', null, tr('private')) : null,
         h('time', null, when(m.time)), '\n', m.text)))
-      : h('p.empty', null, hint || 'Nothing has been written since the program started.'),
+      : h('p.empty', null, hint || tr('No messages yet.')),
     onsend ? h('form.say', { onsubmit: send },
-      h('input', { name: 'text', maxlength: 400, 'aria-label': 'Message to everybody', placeholder: 'Message to everybody', autocomplete: 'off' }),
-      h('button', { type: 'submit' }, 'Send')) : null);
+      h('input', { name: 'text', maxlength: 400, 'aria-label': tr('Message to everybody'), placeholder: tr('Message to everybody'), autocomplete: 'off' }),
+      h('button', { type: 'submit' }, tr('Send'))) : null);
 }
 
 let openMenu;
@@ -230,13 +274,13 @@ export function ask({ title, text, fields = [], ok, danger, onok }) {
     },
   },
   h('h2', null, title), text ? h('p.soft', null, text) : null, fields, error,
-  h('div.row', null, h('button', { type: 'button', onclick: () => d.close() }, 'Cancel'), h('button', { type: 'submit', class: danger ? 'danger' : 'main' }, ok)));
+  h('div.row', null, h('button', { type: 'button', onclick: () => d.close() }, tr('Cancel')), h('button', { type: 'submit', class: danger ? 'danger' : 'main' }, ok)));
   d.replaceChildren(form);
   d.showModal();
 }
 export const field = (label, control) => h('label.field', null, h('span', null, label), control);
-export const duration = () => field('How long', h('select', { name: 'secs' },
-  [[900, '15 minutes'], [3600, '1 hour'], [86400, '1 day'], [604800, '1 week'], [0, 'Until lifted']].map(([v, t]) => h('option', { value: v }, t))));
+export const duration = () => field(tr('How long'), h('select', { name: 'secs' },
+  [[900, '15 minutes'], [3600, '1 hour'], [86400, '1 day'], [604800, '1 week'], [0, 'Until lifted']].map(([v, t]) => h('option', { value: v }, tr(t)))));
 
 // ---- settings
 
@@ -250,6 +294,13 @@ export class Settings {
   }
   async open() {
     this.data = await this.load();
+    for (const g of this.data.groups) {
+      [g.title, g.about] = [tr(g.title), g.about && tr(g.about)];
+      for (const s of g.settings) {
+        [s.label, s.help, s.unit] = [tr(s.label), s.help && tr(s.help), s.unit && tr(s.unit)];
+        s.options = s.options?.map(([v, t]) => [v, tr(t)]);
+      }
+    }
     if (this.devices) this.devices().then((d) => { this.names = d; this.redraw(); }).catch(() => {});
   }
   redraw() { render(); }
@@ -269,36 +320,41 @@ export class Settings {
       return h('input.switch', { ...common, type: 'checkbox', role: 'switch', checked: (now ?? s.default) === 'Yes', onchange: (ev) => this.set(s, ev.target.checked ? 'Yes' : 'No') });
     }
     if (s.type === 'bool' || s.type === 'choice') {
-      const options = s.type === 'bool' ? [['Yes', 'Yes'], ['No', 'No']] : s.options;
+      const options = s.type === 'bool' ? [['Yes', tr('Yes')], ['No', tr('No')]] : s.options;
       const std = options.find(([v]) => v === s.default);
-      const list = [...(std ? [] : [['', this.inherit || 'Not set']]), ...options];
+      const list = [...(std ? [] : [['', this.inherit || tr('Not set')]]), ...options];
       if (now && !list.some(([v]) => v === now)) list.push([now, now]);
       return h('select', { ...common, onchange: change }, list.map(([v, t]) => h('option', { value: v, selected: v === (now ?? s.default) }, t)));
     }
     if (s.type === 'secret') {
-      return h('input', { ...common, type: 'password', autocomplete: 'new-password', placeholder: s.set ? 'Set. Type to replace.' : 'Not set', onchange: change });
+      return h('input', { ...common, type: 'password', autocomplete: 'new-password', placeholder: s.set ? tr('Set. Type to replace.') : tr('Not set'), onchange: change });
     }
     const number = s.type === 'number' || s.type === 'port';
     const names = s.type === 'device' && this.names ? this.names[s.key.startsWith('In') ? 'input' : 'output'] : null;
     const list = names ? `list-${s.key}` : null;
     return [
-      h('input', { ...common, value: now ?? '', placeholder: s.default ? `Default: ${s.default}` : this.inherit || '', inputmode: number ? 'decimal' : null, list, onchange: change }),
+      h('input', { ...common, value: now ?? '', placeholder: s.default ? tr('Default: {0}', s.default) : this.inherit || '', inputmode: number ? 'decimal' : null, list, onchange: change }),
       names ? h('datalist', { id: list }, names.map((n) => h('option', { value: n }))) : null,
     ];
   }
   view() {
-    if (!this.data) return h('p.soft', null, 'Loading…');
-    const groups = this.data.groups;
+    if (!this.data) return h('p.soft', null, tr('Loading…'));
+    const all = this.data.groups, f = (this.find || '').toLowerCase().trim();
+    const hit = (g, s) => [s.label, s.help, s.key, g.title].some((t) => (t || '').toLowerCase().includes(f));
+    const groups = all.map((g) => ({ ...g, settings: g.settings.filter((s) => hit(g, s)) })).filter((g) => g.settings.length);
     const anchor = (g) => `group-${groups.indexOf(g)}`;
     const jump = (g) => (ev) => { ev.preventDefault(); document.getElementById(anchor(g)).scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); };
     return [
       h('div.settings', null,
-        h('nav.index', { 'aria-label': 'Groups of settings' }, groups.map((g) => h('a', { href: '#', onclick: jump(g) }, g.title))),
+        h('nav.index', { 'aria-label': tr('Groups of settings') },
+          h('input', { type: 'search', placeholder: tr('Find a setting'), 'aria-label': tr('Find a setting'), oninput: (ev) => { this.find = ev.target.value; this.redraw(); } }),
+          groups.map((g) => h('a', { href: '#', onclick: jump(g) }, g.title))),
         h('div.stack', null,
-          groups.map((g) => h('section.panel.group', { id: anchor(g) },
+          groups.length ? null : h('p.soft', null, tr('No setting matches.')),
+          groups.map((g) => h('section.panel.group', { id: anchor(g), 'data-key': g.title },
             h('div.pad', null, h('h2', null, g.title), g.about ? h('p.soft', null, g.about) : null),
             g.settings.map((s) => this.line(s)))),
-          h('p.soft.small', null, 'Saved in ', h('code', null, this.data.file), '. Comments and other lines of the file stay as they are.'))),
+          h('p.soft.small', null, tr('Saved in '), h('code', null, this.data.file), ''))),
       this.bar(),
     ];
   }
@@ -309,22 +365,22 @@ export class Settings {
       h('div', null, h('div', null, s.label, s.locked ? [' ', icon('lock')] : null),
         s.help ? h('div.soft.small', null, s.help) : null),
       h('div.value', null, this.control(s), s.unit ? h('span.unit', null, s.unit) : null,
-        reset ? h('button.plain', { type: 'button', title: 'Back to the default', 'aria-label': `${s.label}: back to the default`, onclick: () => this.set(s, '') }, icon('reset')) : null));
+        reset ? h('button.plain', { type: 'button', title: tr('Back to the default'), 'aria-label': tr('{0}: back to the default', s.label), onclick: () => this.set(s, '') }, icon('reset')) : null));
   }
   bar() {
     const all = [...this.changes.values()];
     if (!all.length) return null;
     const stops = all.filter((c) => c.interrupts).map((c) => c.label);
-    return h('div.save', { role: 'region', 'aria-label': 'Unsaved changes' },
-      h('div.grow', null, h('strong', null, count(all.length, 'change', 'changes')),
-        h('div.small', null, stops.length ? `Interrupts the service for a moment: ${[...new Set(stops)].slice(0, 4).join(', ')}${stops.length > 4 ? ' …' : ''}` : 'Takes effect without an interruption.')),
-      h('button', { type: 'button', onclick: () => { this.discard(); } }, 'Discard'),
-      h('button.main', { type: 'button', onclick: () => this.apply() }, 'Save and apply'));
+    return h('div.save', { role: 'region', 'aria-label': tr('Unsaved changes') },
+      h('div.grow', null, h('strong', null, count(all.length, '1 change', '{0} changes')),
+        stops.length ? h('div.small', null, tr('Interrupts the service for a moment: {0}', `${[...new Set(stops)].slice(0, 4).join(', ')}${stops.length > 4 ? ' …' : ''}`)) : null),
+      h('button', { type: 'button', onclick: () => { this.discard(); } }, tr('Discard')),
+      h('button.main', { type: 'button', onclick: () => this.apply() }, tr('Save and apply')));
   }
   discard() { this.changes.clear(); this.round = (this.round || 0) + 1; this.redraw(); }
   async apply() {
     const list = [...this.changes.values()].map(({ section, key, value }) => ({ section, key, value }));
-    if (await act(() => this.save(list), 'Saved and applied')) {
+    if (await act(() => this.save(list), tr('Saved and applied'))) {
       this.discard();
       await this.open().catch(() => {});
       this.redraw();
@@ -340,12 +396,12 @@ function changeAccess(args, done) {
   return act(async () => { access = await post('access', args); if (access.token) freshToken = access.token; }, done).then(render);
 }
 function accessPage() {
-  if (!access) return h('p.soft', null, 'Loading…');
+  if (!access) return h('p.soft', null, tr('Loading…'));
   const scopes = (list, prefix, chosen) => list.map((s) => h('label.check', null,
     h('input', { type: 'checkbox', name: `${prefix}${s}`, checked: chosen.includes(s), onchange: prefix === 'public-' ? (ev) => {
       const set = new Set(access.public);
       if (ev.target.checked) set.add(s); else set.delete(s);
-      changeAccess({ public: [...set] }, 'Saved');
+      changeAccess({ public: [...set] }, tr('Saved'));
     } : null }), h('span', null, h('strong', null, s), ' ', h('span.soft', null, SCOPES[s]))));
   const create = (ev) => {
     ev.preventDefault();
@@ -356,39 +412,39 @@ function accessPage() {
   const password = async (ev) => {
     ev.preventDefault();
     const f = ev.target, v = Object.fromEntries(new FormData(f));
-    if (v.new !== v.again) return toast('The two new passwords differ.', true);
-    if (await act(() => post('password', { old: v.old, new: v.new }), 'Password changed. Other browsers are logged out.')) f.reset();
+    if (v.new !== v.again) return toast(tr('The two new passwords differ.'), true);
+    if (await act(() => post('password', { old: v.old, new: v.new }), tr('Password changed. Other browsers are logged out.'))) f.reset();
   };
   const input = (name, ac) => h('input', { type: 'password', name, required: true, autocomplete: ac, minlength: name === 'old' ? 1 : 10 });
   return [
-    h('h1', null, 'Access'),
+    h('h1', null, tr('Password and API')),
     h('div.pair', null,
       h('div.stack', null,
         h('section.panel', null,
-          h('div.bar', null, h('div', null, h('h2', null, 'REST API'), h('p.soft', null, 'For programs of your own. Every request is limited to the scopes given here.')),
-            h('input.switch', { type: 'checkbox', role: 'switch', 'aria-label': 'REST API', checked: access.enabled, onchange: (ev) => changeAccess({ enabled: ev.target.checked }, ev.target.checked ? 'REST API is on' : 'REST API is off') })),
+          h('div.bar', null, h('h2', null, 'REST API'),
+            h('input.switch', { type: 'checkbox', role: 'switch', 'aria-label': 'REST API', checked: access.enabled, onchange: (ev) => changeAccess({ enabled: ev.target.checked }, ev.target.checked ? tr('REST API is on') : tr('REST API is off')) })),
           h('div.pad.stack', null,
-            h('div', null, h('h3', null, 'Open to everybody'), h('p.soft.small', null, 'Without a token, for example for a status page. E-mail and IP addresses are never included.'), scopes(access.public_scopes, 'public-', access.public)))),
-        freshToken ? h('div.note', null, h('div.grow', null, h('strong', null, 'Copy this token now. It is not shown again.'), h('br'), h('code', null, freshToken)),
-          h('button', { type: 'button', onclick: () => navigator.clipboard?.writeText(freshToken).then(() => toast('Copied')) }, 'Copy'),
-          h('button', { type: 'button', onclick: () => { freshToken = null; render(); } }, 'Done')) : null,
+            h('div', null, h('h3', null, tr('Open to everybody')), h('p.soft.small', null, tr('No token needed. Never includes e-mail or IP addresses.')), scopes(access.public_scopes, 'public-', access.public)))),
+        freshToken ? h('div.note', null, h('div.grow', null, h('strong', null, tr('Copy this token now. It is not shown again.')), h('br'), h('code', null, freshToken)),
+          h('button', { type: 'button', onclick: () => navigator.clipboard?.writeText(freshToken).then(() => toast(tr('Copied'))) }, tr('Copy')),
+          h('button', { type: 'button', onclick: () => { freshToken = null; render(); } }, tr('Done'))) : null,
         h('section.panel', null,
-          h('div.bar', null, h('h2', null, 'Tokens')),
-          table(['Name', 'Scopes', ''], access.tokens.map((t) => h('tr', null, h('td.call', null, t.name), h('td', null, t.scopes.join(', ')),
-            h('td', null, h('button.plain', { type: 'button', onclick: () => ask({ title: `Revoke ${t.name}?`, text: 'Programs that use this token lose access at once.', ok: 'Revoke', danger: true, onok: async () => { access = await post('access', { revoke: t.name }); render(); } }) }, 'Revoke')))), 'No tokens yet. Create one for each program, so that you can revoke them one by one.'),
-          h('form.pad.stack', { onsubmit: create }, field('Name of the new token', h('input', { name: 'name', required: true, maxlength: 40, pattern: '[A-Za-z0-9_\\-]+', autocomplete: 'off', placeholder: 'status-page' })),
-            h('div', null, scopes(access.scopes, 'scope-', [])), h('div', null, h('button.main', { type: 'submit' }, 'Create token')))),
-        h('details.panel', null, h('summary', null, 'All requests of the REST API'), h('p.pad.soft', null, 'With a token: ', h('code', null, 'Authorization: Bearer <token>'), '. This list is also at ', h('code', null, 'GET /api/v1'), '.'),
-          table(['Request', 'Scope', 'What it does'], access.routes.map((r) => h('tr', null, h('td', null, h('code', null, `${r.method} ${r.path}`)), h('td', null, h('span.tag', { class: r.public ? 'warn' : null }, r.public ? `${r.scope}, public` : r.scope)), h('td.soft', null, r.about))), ''))),
-      h('section.panel', null, h('div.bar', null, h('h2', null, 'Password')),
-        h('form.pad.stack', { onsubmit: password }, h('p.soft', null, 'For this web interface. At least 10 characters.'),
-          field('Current password', input('old', 'current-password')), field('New password', input('new', 'new-password')), field('New password again', input('again', 'new-password')),
-          h('div', null, h('button.main', { type: 'submit' }, 'Change password'))))),
+          h('div.bar', null, h('h2', null, tr('Tokens'))),
+          table([tr('Name'), tr('Scopes'), ''], access.tokens.map((t) => h('tr', null, h('td.call', null, t.name), h('td', null, t.scopes.join(', ')),
+            h('td', null, h('button.plain', { type: 'button', onclick: () => ask({ title: tr('Revoke {0}?', t.name), text: tr('Programs that use this token lose access at once.'), ok: tr('Revoke'), danger: true, onok: async () => { access = await post('access', { revoke: t.name }); render(); } }) }, tr('Revoke'))))), tr('No tokens.')),
+          h('form.pad.stack', { onsubmit: create }, field(tr('Name of the new token'), h('input', { name: 'name', required: true, maxlength: 40, pattern: '[A-Za-z0-9_\\-]+', autocomplete: 'off', placeholder: 'status-page' })),
+            h('div', null, scopes(access.scopes, 'scope-', [])), h('div', null, h('button.main', { type: 'submit' }, tr('Create token'))))),
+        h('details.panel', null, h('summary', null, tr('All requests of the REST API')), h('p.pad.soft', null, h('code', null, 'Authorization: Bearer <token>')),
+          table([tr('Request'), tr('Scope'), tr('What it does')], access.routes.map((r) => h('tr', null, h('td', null, h('code', null, `${r.method} ${r.path}`)), h('td', null, h('span.tag', { class: r.public ? 'warn' : null }, r.public ? tr('{0}, public', r.scope) : r.scope)), h('td.soft', null, tr(r.about)))), ''))),
+      h('section.panel', null, h('div.bar', null, h('h2', null, tr('Password'))),
+        h('form.pad.stack', { onsubmit: password }, h('p.soft', null, tr('At least 10 characters.')),
+          field(tr('Current password'), input('old', 'current-password')), field(tr('New password'), input('new', 'new-password')), field(tr('New password again'), input('again', 'new-password')),
+          h('div', null, h('button.main', { type: 'submit' }, tr('Change password')))))),
   ];
 }
 const SCOPES = {
-  status: 'uptime and rooms', clients: 'who is there', chat: 'read and send messages',
-  moderate: 'mute, block, admins, e-mail and IP addresses', control: 'connections, log, reload', settings: 'read and change all settings',
+  status: tr('uptime and rooms'), clients: tr('who is there'), chat: tr('read and send messages'),
+  moderate: tr('mute, block, admins, e-mail and IP addresses'), control: tr('connections, log, reload'), settings: tr('read and change all settings'),
 };
 
 // ---- log
@@ -404,7 +460,7 @@ function logPage() {
   const f = log.filter.toLowerCase();
   const kind = (l) => (/: (ERROR|FATAL)/.test(l) ? 'err' : /WARNING/.test(l) ? 'warning' : null);
   return [
-    h('div.head', null, h('h1', null, 'Log'), h('div', null, h('input', { type: 'search', placeholder: 'Show only lines with…', 'aria-label': 'Show only lines with', oninput: (ev) => { log.filter = ev.target.value; render(); } }))),
+    h('div.head', null, h('h1', null, tr('Log')), h('div', null, h('input', { type: 'search', placeholder: tr('Show only lines with…'), 'aria-label': tr('Show only lines with'), oninput: (ev) => { log.filter = ev.target.value; render(); } }))),
     h('div.panel', null, h('div.log', { 'data-stick': '1', tabindex: 0, role: 'log' }, log.lines.filter((l) => l.toLowerCase().includes(f)).map((l) => h('div', { class: kind(l) }, l)))),
   ];
 }
@@ -456,6 +512,13 @@ export async function refresh() {
   if (signed || lost) timer = setTimeout(refresh, document.hidden ? 15000 : 1000);
 }
 
+let failed = false;
+function languages() {
+  const change = (ev) => { try { localStorage.setItem('frn-language', ev.target.value); } catch { return; } location.reload(); };
+  return h('label.lang', { title: tr('Language') }, icon('globe'), h('select', { 'aria-label': tr('Language'), onchange: change },
+    Object.entries(LANGUAGES).map(([v, t]) => h('option', { value: v, lang: v, selected: v === lang }, t))));
+}
+
 function loginPage() {
   const go_ = async (ev) => {
     ev.preventDefault();
@@ -468,6 +531,8 @@ function loginPage() {
       await refresh();
       go();
     } catch (x) {
+      failed = true;
+      render();
       e.textContent = x.message;
       f.elements.password.select();
     }
@@ -475,16 +540,17 @@ function loginPage() {
   };
   return h('main.gate', { 'data-key': 'gate' }, h('form', { onsubmit: go_ },
     h('img', { src: 'icon.svg', alt: '' }), h('h1', null, app.title),
-    field('Password', h('input', { type: 'password', name: 'password', required: true, autocomplete: 'current-password', autofocus: true })),
-    h('p.error', { role: 'alert', 'data-keep': '1' }), h('button.main', { type: 'submit' }, 'Log in'),
-    h('p.soft.small', null, 'At first start the program puts a password into the file web-password.txt in its data folder. The log names the full path.')));
+    field(tr('Password'), h('input', { type: 'password', name: 'password', required: true, autocomplete: 'current-password', autofocus: true })),
+    h('p.error', { role: 'alert', 'data-keep': '1' }), h('button.main', { type: 'submit' }, tr('Log in')),
+    failed ? h('p.soft.small', null, tr('The first password is in the file web-password.txt. The log names its folder.')) : null, languages()));
 }
 
 const seen = new WeakSet();
+let lastTab;
 export function render() {
   const root = document.getElementById('app');
   if (!signed) {
-    draw(root, lost ? h('main.gate', { 'data-key': 'lost' }, h('p', { role: 'status' }, `${app.title} does not answer. Trying again…`)) : loginPage());
+    draw(root, lost ? h('main.gate', { 'data-key': 'lost' }, h('p', { role: 'status' }, tr('{0} does not answer. Trying again…', app.title))) : loginPage());
     return;
   }
   const sticky = [...document.querySelectorAll('[data-stick]')].filter((e) => e.scrollHeight - e.scrollTop - e.clientHeight < 40);
@@ -493,14 +559,18 @@ export function render() {
   draw(root, h('div.frame', { 'data-key': 'frame' },
     h('header.side', { class: sideOpen ? 'open' : null },
       h('div.brand', null, h('img', { src: 'icon.svg', alt: '' }), h('span', null, app.title),
-        h('button.menubutton', { type: 'button', 'aria-expanded': String(sideOpen), onclick: () => { sideOpen = !sideOpen; render(); } }, icon('menu'), 'Menu')),
+        h('button.menubutton', { type: 'button', 'aria-expanded': String(sideOpen), onclick: () => { sideOpen = !sideOpen; render(); } }, icon('menu'), tr('Menu'))),
       app.side(state, at),
-      h('nav.nav', { 'aria-label': 'Program' }, item('settings', 'gear', 'Settings'), item('access', 'key', 'Access'), item('log', 'list', 'Log'),
-        h('a', { href: '#', onclick: (ev) => { ev.preventDefault(); post('logout').finally(() => signedOut()); } }, icon('out'), h('span', null, 'Log out')))),
+      h('nav.nav', { 'aria-label': tr('Program') }, item('settings', 'gear', tr('Settings')), item('access', 'key', tr('Password and API')), item('log', 'list', tr('Log')),
+        h('a', { href: '#', onclick: (ev) => { ev.preventDefault(); post('logout').finally(() => signedOut()); } }, icon('out'), h('span', null, tr('Log out'))),
+        languages())),
     h('main.page', { 'data-key': location.hash },
-      lost ? h('p.note.bad', { role: 'status' }, `${app.title} does not answer. What you see may be out of date.`) : null,
-      state.own_password === false && at !== 'access' ? h('p.note', null, 'You are still using the password from the file web-password.txt.', h('a', { href: link('access') }, 'Set your own')) : null,
+      lost ? h('p.note.bad', { role: 'status' }, tr('{0} does not answer. What you see may be out of date.', app.title)) : null,
+      state.own_password === false && at !== 'access' ? h('p.note', null, tr('The first password is still in use.'), h('a', { href: link('access') }, tr('Set your own'))) : null,
       page ? page.view(state) : null)));
+  const tab = document.querySelector('.tabs [aria-current]');
+  if (tab && tab !== lastTab) tab.parentNode.scrollLeft = tab.offsetLeft - tab.parentNode.offsetLeft - 24;
+  lastTab = tab;
   for (const e of document.querySelectorAll('[data-stick]')) {
     if (sticky.includes(e) || !seen.has(e)) e.scrollTop = e.scrollHeight;
     seen.add(e);

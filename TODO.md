@@ -22,28 +22,30 @@ Commit only at milestones; run the control check (build, tests, comparison with 
 - [x] **Milestone commit + control check**
 
 ## 4. Web UI (server and client)
-- [ ] Status, client lists, moderation, messages, logs
-- [ ] Optional: on/off switch in each config file, **on by default** (safe default: this machine
+- [x] Status, client lists, moderation, messages, logs
+- [x] Optional: on/off switch in each config file, **on by default** (safe default: this machine
       only, login required, until configured otherwise)
-- [ ] Send screenshots to the user for vetting as screens are finished
-- [ ] **Reconfigure on the fly, for both server and client**: change settings from the web UI and
+- [x] Send screenshots to the user for vetting as screens are finished
+- [x] **Reconfigure on the fly, for both server and client**: change settings from the web UI and
       apply them to the running program without a restart, and save them to the original config
       files (comments kept)
-  - [ ] Core supports live reload of its configuration (build this in from the start, not in the UI)
-  - [ ] Server: server.ini, rooms and room options (add/edit/remove), internal flags, managers
-  - [ ] Client: account, server/room, audio, radio, sounds, hours, informer, recorder
-  - [ ] Validate everything before applying; keep the old settings if anything is invalid
-  - [ ] Show which settings, if any, briefly interrupt service (e.g. ports, audio device)
-  - [ ] Settings that name scripts or file paths are not editable from the web UI unless
+  - [x] Core supports live reload of its configuration (build this in from the start, not in the UI)
+  - [x] Server: server.ini, rooms and room options (add/edit/remove), internal flags, managers
+  - [x] Client: account, server/room, audio, radio, sounds, hours, informer, recorder
+  - [x] Validate everything before applying; keep the old settings if anything is invalid
+  - [x] Show which settings, if any, briefly interrupt service (e.g. ports, audio device)
+  - [x] Settings that name scripts or file paths are not editable from the web UI unless
         explicitly enabled in the config file, because they can run programs on the machine
-  - [ ] Passwords are write-only: never sent back to the browser
-- [ ] **Works behind a reverse proxy** (web UI and REST API): sub-path or own host name, HTTPS at the
+  - [x] Passwords are write-only: never sent back to the browser
+- [x] **Works behind a reverse proxy** (web UI and REST API): sub-path or own host name, HTTPS at the
       proxy, real client address from trusted proxies only; examples for nginx, Caddy and Apache
-- [ ] **REST API, server and client**: optional, on/off switch in each config file
-  - [ ] Access tokens with scopes (status, clients, chat, moderate, control, settings), revocable
-  - [ ] Public scopes that need no token, for example for a status page; none unless configured
-  - [ ] Request limits; the list of endpoints is part of the API
-- [ ] **Milestone commit + control check**
+- [x] Languages: English, Italian, German, French; chosen by the browser, changeable
+- [x] No redundant texts; checked for contrast, sizes, placement and all usual aspect ratios
+- [x] **REST API, server and client**: optional, on/off switch in each config file
+  - [x] Access tokens with scopes (status, clients, chat, moderate, control, settings), revocable
+  - [x] Public scopes that need no token, for example for a status page; none unless configured
+  - [x] Request limits; the list of endpoints is part of the API
+- [x] **Milestone commit + control check**
 
 ## 5. Second security check
 - [ ] Re-audit with the web UI and REST API: tokens and scopes, proxy headers, login, sessions, CSRF, injection, access from the network

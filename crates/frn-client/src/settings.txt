@@ -1,8 +1,8 @@
 # See frn_web::settings for the format.
-= Account | Who this station is on the FRN network.
+= Account
 [Auth]
 ~EMailAddress | text | | E-mail address |
-~Password | secret | | Password | The static password that the system manager sent by e-mail.
+~Password | secret | | Password | Sent by the system manager by e-mail.
 ~DynamicPassword | secret | | Dynamic password | Only if a server asks for one.
 ~Callsign | text | | Callsign |
 ~OperatorName | text | | Name |
@@ -14,14 +14,14 @@
 ~ClientType | choice GATEWAY,GW=Radio gateway / CROSSLINK,CL=Crosslink / PCONLY,PC=PC only | GATEWAY | Type of station |
 ~CharsetName | text | | Character set | For servers without Unicode, for example WINDOWS-1252.
 
-= Server | Where to connect.
+= Server
 [Server]
 ~ServerAddress | text | | Address |
 ~ServerPort | port | | Port |
 ~Network | text | | Room |
 ~VisibleStatus | choice AVAILABLE,AV,0=Available / NOTAVAILABLE,NA,1=Not available / ABSENT,AB,AS,2=Absent | AVAILABLE | Status shown to others |
 ConnectOnStart | bool | Yes | Connect when the program starts |
-~SessionMaxTime | time | 0 | Longest session | Reconnects afterwards. 0: no limit.
+~SessionMaxTime | time | 0 | Longest session | 0: no limit.
 ~ServerReconnectInterval | int 3000..300000 ms | 5000 | Reconnect after |
 ~ServerReconnectCount | int 2..10 | 3 | Attempts before using the backup server |
 ~BackupServerMode | choice YES,Y=The one the main server names / FORCED,F=The one set here / NONE,NO,N=None | YES | Backup server |
@@ -30,8 +30,8 @@ ConnectOnStart | bool | Yes | Connect when the program starts |
 ~ForcedBackupServerPort | port | | Own backup server: port |
 ~ForcedBackupServerNetwork | text | | Own backup server: room |
 
-= Protocol | What the client asks the server for.
-~ProtoMessagesFromServer | bool | No | Receive text messages | Without it, the server sends no messages to this client at all.
+= Protocol
+~ProtoMessagesFromServer | bool | No | Receive text messages |
 ~ProtoListFormat | choice DIFF,DIFFERENCE,3=Changes only / FULL,1=Always the whole list | FULL | Client list |
 ~ProtoSpeakerInfo | bool | No | Details of the speaker |
 ~ProtoShortFrames | bool | No | Short audio frames | Less delay if the server supports them.
@@ -40,7 +40,7 @@ ConnectOnStart | bool | Yes | Connect when the program starts |
 ~RxAlignEnabled | bool | No | Buffer sound before playing |
 ~RxAlignTime | int 400..1000 ms | 600 | Buffered time |
 
-= Internet | Proxy and timeouts.
+= Internet
 [Internet]
 ~ProxyType | choice NONE,NO=None / HTTP,H=HTTP / SOCKS4,S4=SOCKS 4 / SOCKS5,S5=SOCKS 5 / SYSTEM,SYS=As set for the system | NONE | Proxy |
 ~ProxyAddress | text | | Proxy address |
@@ -56,14 +56,14 @@ ConnectOnStart | bool | Yes | Connect when the program starts |
 ManagerAddress | text | sysman.lpd-net.ru | System manager | For registering and dynamic passwords.
 ManagerPort | port | 10025 | System manager port |
 
-= Messages | Automatic answers to private messages.
+= Messages
 [Message]
 PrivateAutoResponse | text | | Answer | Empty: none.
 LoopProtection | bool | Yes | Answer the same message only once |
 LoopProtectionTime | int 10..86400 s | 60 | Within |
 !MessageHookScript | text | | Script: message received |
 
-= Radio | How the client switches the transmitter and notices the receiver.
+= Radio
 [Radio]
 ~PTT | wire | | Transmitter (PTT) | For example COM:/dev/ttyS0:RTS:N or CM108:/dev/hidraw0:GPIO3:N
 ~COS | wire | | Receiver has a signal (COS) | For example VOX:5:VOX:N or CM108:/dev/hidraw0:VOLDN:N
@@ -78,12 +78,12 @@ LoopProtectionTime | int 10..86400 s | 60 | Within |
 ~SquelchSettlingTime | int 1..10000 ms | 1 | Ignore the receiver after transmitting for |
 ~CTCSSWakeTime | int 0..1000 ms | 0 | Silence before sound | Lets the other radio open its squelch.
 ~CourtesyDelay | int 0..2000 ms | 0 | Delay of the courtesy tone |
-~PttMaxTime | int 10..3600 s | 600 | Longest transmission | The transmitter is switched off after this time in any case, and stays off until the server has been quiet for 10 seconds. |
+~PttMaxTime | int 10..3600 s | 600 | Longest transmission | Safety limit: afterwards it stays off until the server has been quiet for 10 seconds.
 ~ResetCosDetectorOnTxReject | bool | No | Ask again after a refusal |
 ~ResetCosDetectorOnTxRejectDelay | int 100..60000 ms | 500 | Ask again after |
 ~RxCarrierDetection | bool | No | Let the radio interrupt the server |
 
-= DTMF | Commands from the radio.
+= DTMF
 [Audio]
 ~InDtmfEnabled | bool | No | Decode tones |
 ~InDtmfSilenceThreshold | int 0..32767 | 800 | Quietest tone |
@@ -94,7 +94,7 @@ LoopProtectionTime | int 10..86400 s | 60 | Within |
 ~DtmfTimeout | int 1..60 s | 15 | Longest input |
 ~DtmfCommandReconnectInterval | int 500..300000 ms | 2000 | Reconnect after a change of room |
 
-= Sound input | From the receiver.
+= Sound input
 [Audio]
 ~InDevice | device | | Device |
 ~InSampleRate | int 4000..192000 Hz | 44100 | Sample rate |
@@ -110,7 +110,7 @@ LoopProtectionTime | int 10..86400 s | 60 | Within |
 ~InPreCapturedTime | int 0..1000 ms | 0 | Also send the time before the signal |
 ~InCaptureAfterApproval | bool | No | Begin only when the server has agreed |
 
-= Sound output | To the transmitter.
+= Sound output
 [Audio]
 ~OutDevice | device | | Device |
 ~OutSampleRate | int 4000..192000 Hz | 44100 | Sample rate |
@@ -126,7 +126,7 @@ LoopProtectionTime | int 10..86400 s | 60 | Within |
 ~OutBufferLimitTime | int 400..3000 ms | 1200 | Most sound waiting |
 ~GsmPassMode | bool | No | Pass sound on without processing |
 
-= Signals | Short sounds on the radio.
+= Signals
 [Sounds]
 EnableCourtesy | bool | Yes | After own transmissions |
 EnableCourtesyEmptyNet | bool | No | The same in an empty room |
@@ -141,7 +141,7 @@ EnableServerBOT | bool | No | Beginning of a received transmission |
 EnableServerEOT | bool | No | End of a received transmission |
 ReaderGainK | num 0.01..100 | 1 | Loudness |
 
-= Time signal | Plays a recording at the full hour, or more often.
+= Time signal
 [Hours]
 Enabled | bool | No | Time signal |
 Interval | int 2..1440 min | 60 | Every |
@@ -150,7 +150,7 @@ Correction | int -86400..86400 s | 0 | Clock correction |
 GuardTime | int 60..300 s | 120 | No announcements before it for |
 !Dir | text | hours | Folder |
 
-= Announcements | Plays recordings from a folder from time to time.
+= Announcements
 [Informer]
 Enabled | bool | No | Announcements |
 Interval | time | 900 | Every |
@@ -160,7 +160,7 @@ SilenceInterval | time | 300 | Quiet for |
 TimeRange | text | | Only between | For example 0800-2200
 !Dir | text | informer | Folder |
 
-= Recorder | Saves what is said.
+= Recorder
 [Recorder]
 Enabled | bool | No | Recorder |
 Direction | choice BOTH,0=Both / SERVER,1=From the server / RADIO,2=From the radio | BOTH | What |
@@ -169,9 +169,9 @@ MaxRecordTime | int 60..86400 s | 3600 | Longest recording |
 !Dir | text | recorder | Folder |
 !Script | text | | Script: recording finished |
 
-= Logging | What ends up in the log file.
+= Logging
 [System]
-LogClientList | choice NONE,OFF,NO,0=Nothing / NUMBER,1=Number / FULL,2=Full / ID,3=Full with IDs | NUMBER | Client list |
+LogClientList | choice NONE,OFF,NO,0=Nothing / NUMBER,1,YES,Y,ON=Number / FULL,2=Full / ID,3=Full with IDs | NUMBER | Client list |
 LogCarrier | bool | Yes | Signals of the receiver |
 LogTx | bool | Yes | Own transmissions |
 LogRx | bool | Yes | Received transmissions |
@@ -190,7 +190,7 @@ LogKeepalive | bool | No | Signs of life |
 LogTiming | bool | No | Timing |
 LogChannelCommands | bool | No | Commands from the command line |
 
-= Files, scripts and command channel | Settings that can run programs or write files. They take effect here only if the configuration file allows it.
+= Files, scripts and command channel | Locked here unless the configuration file sets WebAllowUnsafeSettings=Yes, because they can run programs or write files.
 [Server]
 !RxTxHookScript | text | | Script: transmission begins or ends |
 !InvalidStaticPasswordScript | text | | Script: password refused |

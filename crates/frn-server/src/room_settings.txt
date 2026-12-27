@@ -28,7 +28,7 @@ LogAdmin | bool | | Log actions of admins |
 LogClientLevel | int 0..7 | | Log detail about clients |
 ServerInfo | bool | | Tell clients about this server |
 NetChangeInfo | bool | | Tell clients when they are moved |
-= Parrot | Repeats what it hears, for testing the own audio.
+= Parrot | Repeats what it hears, to test your own audio.
 ParrotEnable | bool | No | Parrot |
 ParrotStartStopEnable | bool | No | Can be started and stopped by message |
 ParrotMuteEnable | bool | No | Also repeats muted clients |

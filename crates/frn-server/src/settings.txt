@@ -1,28 +1,28 @@
 # See frn_web::settings for the format.
-= Identity | How the server presents itself to clients and to the system manager.
+= Identity
 [Server]
-PresentServerAddress | text | | Public address | Host name or address under which clients reach this server.
+PresentServerAddress | text | | Public address | Host name or IP address.
 ~PresentServerPort | port | 10024 | Public port |
 ServerOwnerEMail | text | | Owner e-mail | Whoever logs in with this address owns the server.
-ServerOwnerPassword | secret | | Owner password | If set, the owner's rights need this password at login. Without it and without a system manager, the e-mail address alone is enough.
+ServerOwnerPassword | secret | | Owner password | Without it and without a system manager, the e-mail address alone makes somebody the owner.
 ServerCharsetName | text | BIN | Character set | For clients without Unicode, for example WINDOWS-1252. BIN passes text on unchanged.
 DefaultCountry | text | | Default country | For clients that do not name one.
 DefaultNetworkName | text | | Default room | For clients that do not name one.
 ServerInfo | bool | Yes | Tell clients about this server |
 ServerVersion | int 1..9999999 | 2014004 | Protocol version |
-LastClientVersion | int 1..9999999 | 2014004 | Latest client version | Announced to clients.
+LastClientVersion | int 1..9999999 | 2014004 | Latest client version |
 
-= Backup server | Where clients go while this server is away.
+= Backup server
 BackupServerAddress | text | | Address |
 BackupServerPort | port | | Port |
 
-= Connections | Limits that keep the server usable when somebody misbehaves.
+= Connections
 ~ListenServerPorts | text | | Ports to listen on | Separated by blanks; /4 or /6 limits a port to one IP version: 10024 10026/4. Empty: the public port.
 ~IPVersion | choice 46,64=IPv4 and IPv6 / 4=IPv4 only / 6=IPv6 only | 46 | IP version |
-~MaxWaitConnections | int 2..1000 | 5 | Waiting connections | Connections the system queues before they are accepted.
+~MaxWaitConnections | int 2..1000 | 5 | Waiting connections |
 MaxTotalConnections | int 1..1000000 | 1000 | Connections in total |
 MaxConnectionsPerAddress | int -1..100000 | 8 | Connections per address | -1: no limit.
-MaxConnectionsPerAddressPerMeasureTime | int 1..600 | 150 | New connections per address | Within the period below.
+MaxConnectionsPerAddressPerMeasureTime | int 1..600 | 150 | New connections per address |
 MaxConnectionsPerAddressMeasureTime | int 5..60 s | 30 | Period for new connections |
 ClientHandshakeTimeout | int 1..20 s | 2 | Time to log in |
 ClientActivityTimeout | int 3..30 s | 8 | Silence before disconnecting |
@@ -30,8 +30,8 @@ ClientSessionMaxTime | time | 0 | Longest session | 0: no limit.
 DisableDUPL | bool | No | Answer second logins with “blocked” | Instead of “already connected”; some clients keep retrying otherwise.
 UniqCallsign | bool | No | Callsigns must be unique in a room |
 
-= Speech | Defaults for all rooms; a room can have its own values.
-MaxSpeechTime | time | 300 | Longest over | From 10 seconds to 30 minutes.
+= Speech | Rooms can have their own values.
+MaxSpeechTime | time | 300 | Longest over |
 SpeechLimit | bool | Yes | Tell clients the longest over |
 SpeechPause | int 0..10000 ms | 0 | Pause between overs |
 QuarantineTime | int 0..4000 ms | 0 | Pause for the last speaker | Gives others a chance to answer.
@@ -40,7 +40,7 @@ ShortFrames | bool | Yes | Short audio frames | Less delay for clients that supp
 OutputBufferLimit | int 4096..16777216 bytes | 131072 | Send buffer per client |
 OutputBufferFactor | int 1..10 | 3 | Buffer factor for slow clients |
 
-= Access and moderation | Defaults for all rooms.
+= Access and moderation | Rooms can have their own values.
 AlwaysAllowServerOwner | bool | Yes | The server owner always gets in |
 AlwaysAllowNetworkOwner | bool | No | Room owners always get in |
 AlwaysAllowAdmin | bool | No | Admins always get in |
@@ -50,10 +50,10 @@ RolesNeedConfirmation | bool | | Owners and admins need the system manager's con
 ExactMuteBlock | bool | No | Only its creator can lift a mute or block |
 NetChangeInfo | bool | Yes | Tell clients when they are moved |
 
-= System manager | Checks the passwords of all users of the FRN network.
+= System manager | Checks passwords against the FRN network.
 ~ManagerMode | choice STANDALONE,S,0=None: every password is accepted / NOTIFY,N,1=Announce this server only / LIGHT,L,2=Check, but let users in if unreachable / FRN,F,3=Check always | STANDALONE | Use |
 [Manager]
-~ManagerEnabled | bool | No | Manager 1 | Needs an address and a password.
+~ManagerEnabled | bool | No | Manager 1 |
 ~ManagerAddress | text | sysman.lpd-net.ru | Address |
 ~ManagerPort | port | 10025 | Port |
 ~ManagerAuthEMail | text | | E-mail | Empty: the owner of the server.
@@ -67,7 +67,7 @@ NetChangeInfo | bool | Yes | Tell clients when they are moved |
 ~ManagerAuthEMail | text | | E-mail |
 ~ManagerAuthPassword | secret | | Password |
 
-= Logging | What ends up in the log file.
+= Logging
 [System]
 LogClientLevel | int 0..9 | 2 | Detail about clients | 0: nothing.
 LogExec | bool | Yes | Started scripts |
@@ -76,7 +76,7 @@ LogData | bool | Yes | Changes of data files |
 [Server]
 LogAdmin | bool | Yes | Actions of admins and owners |
 
-= Files, scripts and command channel | Settings that can run programs or write files. They take effect here only if the configuration file allows it.
+= Files, scripts and command channel | Locked here unless the configuration file sets WebAllowUnsafeSettings=Yes, because they can run programs or write files.
 !ManagerInvalidPasswordScript | text | | Script: manager refuses the password |
 [System]
 !DataChangeScript | text | | Script: data file changed |
