@@ -4,3 +4,6 @@
 *.pid
 /*.tgz
 /_esp/
+/firmware/target/
+.embuild/
+/firmware/out/

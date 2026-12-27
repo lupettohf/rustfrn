@@ -42,7 +42,6 @@ fields! {
     WifiPass2 "wifi_pass2" "Wi-Fi" "Password of the second network" Secret(63), "";
     Wifi3 "wifi3" "Wi-Fi" "Third network" Text(32), "";
     WifiPass3 "wifi_pass3" "Wi-Fi" "Password of the third network" Secret(63), "";
-    Name "name" "Wi-Fi" "Name in the network" Text(24), "frn-radio";
 
     Host "host" "FRN server" "Server" Text(100), "";
     Port "port" "FRN server" "Port" Number(1, 65535), "10024";
@@ -96,10 +95,11 @@ fields! {
     DtmfRooms "dtmf_rooms" "Remote control" "Codes and rooms, as 1=Room; 2=Other room" Text(300), "";
     ReturnMinutes "return_minutes" "Remote control" "Back to the main room after (minutes without calls, 0 = never)" Number(0, 1440), "30";
 
+    Name "name" "This page" "Name in the network" Text(24), "frn-radio";
+    Hosts "hosts" "This page" "Other names of this page, for example behind a proxy" Text(150), "";
     PublicStatus "public_status" "This page" "Show the status without password" Switch, "0";
 
     PageHash "page_hash" "" "" Hidden, "";
-    SetupKey "setup_key" "" "" Hidden, "";
     Learned "learned" "" "" Hidden, "";
 }
 
@@ -219,6 +219,10 @@ impl Settings {
     }
     pub fn text(&self, k: Key) -> &str {
         &self.0[k as usize]
+    }
+    /// Empty for an unknown name.
+    pub fn by_name(&self, k: &str) -> &str {
+        FIELDS.iter().position(|f| f.key == k).map_or("", |i| &self.0[i])
     }
     pub fn on(&self, k: Key) -> bool {
         self.text(k) == "1"

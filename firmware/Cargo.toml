@@ -1,0 +1,39 @@
+[package]
+name = "frn-kv4p"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+# For tests without a board, see emulator.sh.
+emulator = []
+
+[dependencies]
+frn-board = { path = "../crates/frn-board" }
+esp-idf-svc = "0.54"
+
+[build-dependencies]
+embuild = "0.33"
+
+[package.metadata.esp-idf-sys]
+esp_idf_sdkconfig_defaults = ["sdkconfig.defaults"]
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/mdns", version = "1.8" }
+bindings_header = "bindings.h"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+overflow-checks = true
+
+[lints.rust]
+# Conditions inside the description macro of esp-idf-sys.
+unexpected_cfgs = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.release.package.frn-common]
+opt-level = 3

@@ -356,9 +356,10 @@ fn lpc(s: &mut [i16; 160]) -> [i16; 8] {
             }
         }
     }
-    // Log-area ratios, quantised.
+    // Log-area ratios, quantised. Nothing overflows here; with 32 bits the
+    // ESP32 compiler can translate it, with 16 it cannot.
     std::array::from_fn(|i| {
-        let t = abs(r[i]);
+        let t = i32::from(abs(r[i]));
         let t = if t < 22118 {
             t >> 1
         } else if t < 31130 {
@@ -368,8 +369,8 @@ fn lpc(s: &mut [i16; 160]) -> [i16; 8] {
         };
         let lar = if r[i] < 0 { -t } else { t };
         let (a, b, mac, mic) = LAR_Q[i];
-        let t = add(add(mult(a, lar), b), 256) >> 9;
-        t.clamp(mic, mac) - mic
+        let t = (((i32::from(a) * lar) >> 15) + i32::from(b) + 256) >> 9;
+        t.clamp(mic.into(), mac.into()) as i16 - mic
     })
 }
 

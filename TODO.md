@@ -57,13 +57,13 @@ Commit only at milestones; run the control check (build, tests, comparison with 
 The FRN client runs on the board itself, without a computer (decided 2026-12-27). Reference for
 features and wiring: https://github.com/JigenDaisuke/KV4P-FRN-Gateway (GPL-3.0: no code copied).
 - [x] Toolchain in a local folder; shares protocol, voice codec and web design with frn-client
-- [ ] Board layer with all pins and parts in one place, so that other boards can be added
-- [ ] **One build for all KV4P HT board versions and for VHF and UHF modules**: detected where the
+- [x] Board layer with all pins and parts in one place, so that other boards can be added
+- [x] **One build for all KV4P HT board versions and for VHF and UHF modules**: detected where the
       hardware allows it, otherwise chosen in the settings; nothing decided at compile time
-- [ ] Wi-Fi with setup access point, login, rooms, backup server, voice both ways, squelch, PTT limits
-- [ ] DTMF room change, courtesy tones, station identification
-- [ ] Web page: status and settings, four languages, password; update over Wi-Fi
-- [ ] Tests of everything that does not need the board; hardware checks listed for the user
+- [x] Wi-Fi with setup access point, login, rooms, backup server, voice both ways, squelch, PTT limits
+- [x] DTMF room change, courtesy tones, station identification
+- [x] Web page: status and settings, four languages, password; update over Wi-Fi
+- [x] Tests of everything that does not need the board; hardware checks listed in the README
 - [ ] **Milestone commit + control check**
 
 ## 7. Second security check

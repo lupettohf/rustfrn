@@ -17,6 +17,10 @@ background. `help` lists all commands. Both programs also have `reload`: it read
 configuration files again and applies them without a restart; if anything in them is invalid,
 nothing changes.
 
+Relative paths of the server count from the program's folder if the configuration file is there
+too, like in the original, otherwise from the current folder. `DataDir` moves only the `*.dat`
+files.
+
 ## Web interface
 
 On by default, for this machine only: the server at `http://127.0.0.1:8024/`, the client at
@@ -119,6 +123,73 @@ stored password for it. Give the scope `settings` only to somebody you would tel
 
 Public scopes need no token, and other web sites may read them, for example for a status page.
 Too many requests from one address get the answer 429.
+
+## Firmware for the KV4P HT
+
+`firmware/` puts an FRN client onto the [KV4P HT](https://kv4p.com) itself (ESP32 with SA818
+radio module): the radio joins a room over Wi-Fi, without a computer. **One program runs on all
+board versions, v1.x to v2.1, with a VHF or UHF module.** It reads the factory's description of
+the board, or else feels which wires are connected, and asks the module which band it can do.
+Both can also be chosen by hand.
+
+It does: rooms, backup server, voice both ways, CTCSS, time limits, room change with DTMF, tones
+at the end of a transmission, station identification in Morse code, web page in four languages,
+updates over Wi-Fi.
+
+**Status:** tested in Espressif's emulator against `frn-server`, with a simulated VHF and UHF
+module, but not yet on a real board. See the list below.
+
+### Installing
+
+Connect the board by USB. With `./build.sh flash` in `firmware/`, or with the files from
+`firmware/out/` and [esptool](https://github.com/espressif/esptool):
+
+```
+esptool --chip esp32 erase-region 0xe000 0x2000
+esptool --chip esp32 write-flash 0x1000 bootloader.bin 0x8000 partitions.bin 0x10000 frn-kv4p.bin
+```
+
+Do not erase the whole flash memory: the factory's description of the board is in it. The
+original firmware can be installed again at any time.
+
+### Setup
+
+1. Connect to the Wi-Fi network `FRN-Setup-…` and open `http://192.168.71.1`.
+2. Choose a password for the page. Enter Wi-Fi, FRN account and frequency; save and restart.
+   The setup network is not encrypted, so do this where nobody listens.
+3. The page is then at `http://frn-radio.local` or at the address your router shows.
+
+Hold the BOOT button for five seconds to delete the page's password and return to the setup
+network. All other settings stay. The board sends only while a frequency inside the band of its
+module is set; you need the licence for that frequency.
+
+| Light | Meaning |
+|---|---|
+| blue | no connection to the server |
+| dim green | ready |
+| green | receives |
+| red | transmits |
+| amber | something is wrong, the page says what |
+
+### To check on a real board
+
+Use a dummy load and full charge for the first tests.
+
+- [ ] The page shows the right board version and band.
+- [ ] After power on, during a restart and during an update the transmitter stays off.
+- [ ] "Send a test tone" is heard clean on a second radio; it stops by itself.
+- [ ] A voice from the radio is heard at normal speed and pitch in the room, and the other way round.
+- [ ] The levels fit (*Level from the radio*, *Level to the radio*).
+- [ ] The receiver opens and closes with the squelch, also with CTCSS.
+- [ ] A long transmission ends at the limit.
+- [ ] It is still connected after a day, and after the router was switched off and on.
+
+### Building and testing
+
+ESP-IDF is downloaded by the first build; the Rust toolchain comes from
+[espup](https://github.com/esp-rs/espup). `emulator.sh` builds the variant for the emulator, and
+`cargo run -p frn-board --example sim 8030 settings.txt` runs page and logic on a PC.
+Another board needs an entry in `crates/frn-board/src/board.rs`.
 
 ## Safety
 
