@@ -376,7 +376,10 @@ fn offline(cmd: &str, a: &[String], cfg: &Config, width: usize) -> Option<Outcom
         "reopenlog" => signal(s.reopen_signal).map_or_else(|e| e, |_| Outcome::Exit(0)),
         "reload" if !cfg.command.enabled => signal(s.reload_signal()).map_or_else(
             |e| e,
-            |_| {
+            |pid| {
+                if !process::running(&s.pid_file, pid) {
+                    return fail(5, format!("no process with PID={pid}"));
+                }
                 println!("The client reads its configuration again. The result is in the log: {}", s.log_file.display());
                 Outcome::Exit(0)
             },

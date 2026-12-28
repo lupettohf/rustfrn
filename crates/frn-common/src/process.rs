@@ -25,7 +25,8 @@ pub fn alive(pid: i32) -> bool {
 
 /// Writes our PID and keeps the file locked, which tells others that the
 /// process is really this program and not a later one with the same number.
-/// The lock lasts as long as the returned file.
+/// The lock lasts as long as the returned file, and only as long as this
+/// process does not open and close the file a second time.
 pub fn claim_pid(path: &Path) -> std::io::Result<std::fs::File> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let mut f = std::fs::OpenOptions::new()
@@ -35,7 +36,7 @@ pub fn claim_pid(path: &Path) -> std::io::Result<std::fs::File> {
         .mode(0o644)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)?;
-    if !lock(&f) {
+    if !matches!(lock(&f, libc::F_SETLK), Ok(())) {
         return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "in use by another process"));
     }
     f.set_len(0)?;
@@ -43,14 +44,23 @@ pub fn claim_pid(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(f)
 }
 
-fn lock(f: &std::fs::File) -> bool {
-    // SAFETY: the descriptor is open for the time of the call.
-    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+/// Takes the lock (F_SETLK) or asks for it (F_GETLK); the error is the PID of
+/// the holder, if known. Unlike flock, taking it needs a file open for
+/// writing: who may only read the file cannot pretend to be us.
+fn lock(f: &std::fs::File, what: i32) -> Result<(), i32> {
+    // SAFETY: flock is plain data, for which zeros are valid.
+    let mut l: libc::flock = unsafe { std::mem::zeroed() };
+    l.l_type = libc::F_WRLCK as _;
+    l.l_whence = libc::SEEK_SET as _;
+    // SAFETY: the descriptor and the struct live for the time of the call.
+    let r = unsafe { libc::fcntl(f.as_raw_fd(), what, &mut l) };
+    let free = r == 0 && (what == libc::F_SETLK || l.l_type == libc::F_UNLCK as _);
+    if free { Ok(()) } else { Err(l.l_pid) }
 }
 
 /// Whether the PID belongs to a running program of ours.
 pub fn running(path: &Path, pid: i32) -> bool {
-    alive(pid) && std::fs::File::open(path).is_ok_and(|f| !lock(&f))
+    alive(pid) && std::fs::File::open(path).is_ok_and(|f| lock(&f, libc::F_GETLK) == Err(pid))
 }
 
 pub enum Daemon {
@@ -93,5 +103,22 @@ pub fn daemonize() -> std::io::Result<Daemon> {
             check(libc::dup2(null.as_raw_fd(), fd))?;
         }
         Ok(Daemon::Child(w))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_holder_of_the_lock_counts() {
+        let p = std::env::temp_dir().join(format!("pid-{}", std::process::id()));
+        std::fs::write(&p, "x").unwrap();
+        let me = std::process::id() as i32;
+        // Reading is not enough to hold the lock.
+        let f = std::fs::File::open(&p).unwrap();
+        assert!(lock(&f, libc::F_SETLK).is_err());
+        drop(f);
+        assert!(!running(&p, me));
+        std::fs::remove_file(p).unwrap();
     }
 }

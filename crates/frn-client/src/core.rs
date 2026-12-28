@@ -540,7 +540,9 @@ impl Core {
     /// Reads the configuration file again and applies it.
     pub fn reload(&mut self) -> Result<(), String> {
         let c = Config::load(&self.cfg.path)?;
-        self.apply(c)
+        self.apply(c)?;
+        self.log.log("Configuration is reloaded");
+        Ok(())
     }
 
     /// Switches to a new configuration. Nothing changes when it is unusable;
