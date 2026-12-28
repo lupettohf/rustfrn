@@ -9,7 +9,7 @@ files and accept the original command lines.
 | `frn-server` | `server.ini`, `networks.cfg`, `intflags.cfg` | `frn-server run server.ini` |
 | `frn-client` | `frnconsole.cfg.unix` | `frn-client run frnconsole.cfg.unix` |
 
-The releases contain both programs for Linux on x86_64, arm64 and armv7 (Raspberry Pi 2 and
+The [releases](https://github.com/lupettohf/rustfrn/releases) contain both programs for Linux on x86_64, arm64 and armv7 (Raspberry Pi 2 and
 later, 32 bit). They need glibc 2.35, as in Debian 12, Raspberry Pi OS 12 or Ubuntu 22.04, and
 the client needs ALSA (`libasound2`).
 
@@ -172,8 +172,8 @@ Espressif's emulator, with a simulated VHF and UHF module. See the list below.
 
 ### Installing
 
-Connect the board by USB. The simplest way is the web flasher, on the GitHub Pages of this
-project. Or unpack `frn-kv4p-….tar.gz` from a release and use
+Connect the board by USB. The simplest way is the
+[web flasher](https://lupettohf.github.io/rustfrn/). Or unpack `frn-kv4p-….tar.gz` from a release and use
 [esptool](https://github.com/espressif/esptool):
 
 ```
@@ -266,3 +266,8 @@ New keys, all optional:
   them, and must not take an argument that begins with `-` for an option.
 
 `TODO.md` holds the project plan.
+
+## Licence
+
+[GPL-3.0](LICENSE). The configuration files of the originals are not included; they belong to the
+author of [AlterFRN](https://alterfrn.ucoz.ru).
