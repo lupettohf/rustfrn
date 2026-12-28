@@ -320,12 +320,12 @@ impl Hub {
 
     fn put_sanction(&mut self, f: File, room: &str, id: &str, on: bool, secs: Option<i64>, by: &Actor) -> bool {
         let target = self.online_id(room, id);
-        let (online, who) = (target.is_some(), person_or_unknown(target));
+        let (online, mut who) = (target.is_some(), person_or_unknown(target));
         let list = if f == File::Mutes { &self.mutes } else { &self.blocks };
         let old = list.iter().position(|s| s.room == room && s.id == id);
         // Nobody can shorten the sanction of somebody present by repeating it.
         let allowed = match old {
-            Some(_) if on => !online,
+            Some(n) if on => !online && self.may_lift(&list[n], by),
             Some(n) => self.may_lift(&list[n], by),
             None => on,
         };
@@ -334,7 +334,10 @@ impl Hub {
         }
         let list = if f == File::Mutes { &mut self.mutes } else { &mut self.blocks };
         if let Some(n) = old {
-            list.remove(n);
+            let old = list.remove(n);
+            if !online {
+                who = old.who;
+            }
         }
         if on && list.iter().filter(|s| s.room == room).count() >= MAX_ENTRIES {
             return false;

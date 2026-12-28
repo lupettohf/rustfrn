@@ -171,17 +171,22 @@ module is set; you need the licence for that frequency.
 | red | transmits |
 | amber | something is wrong, the page says what |
 
+The page has no encryption and updates carry no signature: use the board only in a network you
+trust, and do not make its page reachable from the internet.
+
 ### To check on a real board
 
 Use a dummy load and full charge for the first tests.
 
 - [ ] The page shows the right board version and band.
 - [ ] After power on, during a restart and during an update the transmitter stays off.
+  A restart from the page in the middle of a transmission ends it at once.
 - [ ] "Send a test tone" is heard clean on a second radio; it stops by itself.
 - [ ] A voice from the radio is heard at normal speed and pitch in the room, and the other way round.
 - [ ] The levels fit (*Level from the radio*, *Level to the radio*).
 - [ ] The receiver opens and closes with the squelch, also with CTCSS.
-- [ ] A long transmission ends at the limit.
+- [ ] A long transmission ends at the limit. After that nothing is sent until the server has been
+  quiet for 10 seconds.
 - [ ] It is still connected after a day, and after the router was switched off and on.
 
 ### Building and testing

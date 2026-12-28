@@ -593,7 +593,7 @@ impl Hub {
 
     /// The file is optional, so it is no error if it does not exist. A wrong
     /// line must not switch off all the others.
-    fn read_default_flags(&mut self) {
+    pub fn read_default_flags(&mut self) {
         let file = self.cfg.intflags_file.clone();
         if !file.exists() {
             let why = "No such file or directory";
@@ -653,6 +653,11 @@ impl Hub {
         let cfg = Config::load(path)?;
         let (rooms, mut notes) = cli::load_rooms(&cfg)?;
         if let Some(e) = notes.iter().find(|n| n.starts_with("ERROR")) {
+            return Err(e.clone());
+        }
+        // Such as a manager section that would be left out: its rooms would no
+        // longer check passwords.
+        if let Some(e) = cfg.warnings.iter().find(|w| w.starts_with("ERROR") && !self.cfg.warnings.contains(w)) {
             return Err(e.clone());
         }
         let own = |n: &str| !["Test", "Net01"].contains(&n);

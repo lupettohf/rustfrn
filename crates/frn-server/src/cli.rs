@@ -353,7 +353,7 @@ fn edit_ini(cmd: &str, c: &Call, path: &Path) -> Option<i32> {
         println!("ERROR: {e}");
         Some(if e.starts_with("FRN System Manager not") { 30 } else if e.starts_with("Found too many") { 31 } else { 2 })
     };
-    let _file = frn_common::fsutil::lock_folder(path);
+    let _file = frn_common::fsutil::lock_folder(path, std::time::Duration::from_secs(1));
     let mut ini = match Ini::load(path) {
         Ok(i) => i,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && cmd == "setparameter" => Ini::default(),

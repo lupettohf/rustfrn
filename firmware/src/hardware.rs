@@ -101,8 +101,49 @@ impl Button {
 
 // ---- guard of the transmitter
 
-const NO_PIN: u8 = 255;
-static PTT_PIN: AtomicU8 = AtomicU8::new(NO_PIN);
+/// The pin on all boards known so far.
+static PTT_PIN: AtomicU8 = AtomicU8::new(18);
+/// Keeps the pin over a restart, for boards described otherwise.
+#[link_section = ".rtc_noinit"]
+static LAST_PIN: AtomicU32 = AtomicU32::new(0);
+const MARK: u32 = 0x4652_4E00;
+
+/// The very first thing after the start. The pins keep their level when the
+/// program restarts or crashes.
+pub fn start_silent() {
+    let last = LAST_PIN.load(Relaxed);
+    if last & !0xFF == MARK && last & 0xFF < 34 {
+        PTT_PIN.store(last as u8, Relaxed);
+        output(last as u8, true);
+    } else {
+        output(18, true);
+    }
+    unsafe { esp_register_shutdown_handler(Some(shutdown)) };
+}
+unsafe extern "C" fn shutdown() {
+    transmitter_off();
+}
+
+extern "C" {
+    fn __real_esp_panic_handler(info: *mut core::ffi::c_void);
+}
+/// The linker puts this before the crash handler of ESP-IDF. Whatever has
+/// happened, flash memory may be out of reach: only registers are used.
+#[no_mangle]
+#[link_section = ".iram1.ptt"]
+unsafe extern "C" fn __wrap_esp_panic_handler(info: *mut core::ffi::c_void) {
+    // GPIO_OUT_W1TS and GPIO_OUT1_W1TS set the pins given as bits.
+    const SET: *mut u32 = 0x3FF4_4008 as *mut u32;
+    const SET_HIGH: *mut u32 = 0x3FF4_4014 as *mut u32;
+    // SAFETY: the registers exist on every ESP32, and writing them changes
+    // only the pin whose bit is set.
+    unsafe {
+        let pin = u32::from(PTT_PIN.as_ptr().read_volatile());
+        let set = if pin < 32 { SET } else { SET_HIGH };
+        set.write_volatile(1 << (pin & 31));
+        __real_esp_panic_handler(info)
+    }
+}
 /// Since when the transmitter is on; 0 while it is off.
 static ON_SINCE: AtomicU32 = AtomicU32::new(0);
 static LONGEST: AtomicU32 = AtomicU32::new(200_000);
@@ -117,9 +158,17 @@ unsafe extern "C" fn guard(_: *mut core::ffi::c_void) {
     }
 }
 pub fn transmitter_off() {
-    let pin = PTT_PIN.load(Relaxed);
-    if pin != NO_PIN {
-        set(pin, true);
+    set(PTT_PIN.load(Relaxed), true);
+}
+/// Tells the watchdogs that the voice is being worked on.
+fn beat() {
+    ALIVE.store(ms(), Relaxed);
+    // SAFETY: both only look at the thread that calls. The radio is also asked
+    // from the main thread at the start, which nobody watches.
+    unsafe {
+        if esp_task_wdt_status(core::ptr::null_mut()) == ESP_OK {
+            esp_task_wdt_reset();
+        }
     }
 }
 /// The voice is being worked on.
@@ -158,6 +207,7 @@ impl Line for Uart {
         loop {
             let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
             let mut c = 0u8;
+            beat();
             // SAFETY: there is room for the one byte.
             let n = unsafe { uart_read_bytes(UART, (&raw mut c).cast(), 1, left * configTICK_RATE_HZ / 1000) };
             match c {
@@ -253,6 +303,7 @@ impl Radio {
     pub fn new(board: Board, chosen: &str, factory: Option<i32>) -> Self {
         output(board.ptt, true);
         PTT_PIN.store(board.ptt, Relaxed);
+        LAST_PIN.store(MARK | u32::from(board.ptt), Relaxed);
         input(board.squelch, gpio_pull_mode_t_GPIO_FLOATING);
         output(board.power_on, true);
         if let Some(p) = board.low_power {
@@ -308,12 +359,6 @@ impl Radio {
             self.band = board::band(&self.chosen, module, self.factory);
         }
         self.connected
-    }
-
-    /// Tells the watchdogs that the voice is being worked on.
-    fn beat(&self) {
-        ALIVE.store(ms(), Relaxed);
-        unsafe { esp_task_wdt_reset() };
     }
 
     fn silence(&mut self) {
@@ -416,12 +461,12 @@ impl Radio {
 
 impl Hardware for Radio {
     fn configure(&mut self, s: &Settings) -> Result<(), &'static str> {
-        self.beat();
+        beat();
         LONGEST.store((s.number(Key::LimitOut).max(10) as u32 + 20) * 1000, Relaxed);
         if !self.connect() {
             return Err(texts::NO_MODULE);
         }
-        self.beat();
+        beat();
         if let Some(p) = self.board.low_power {
             set(p, !s.on(Key::HighPower));
         }
@@ -437,7 +482,7 @@ impl Hardware for Radio {
         };
         let line = self.line.as_mut().ok_or(texts::NO_MODULE)?;
         let r = radio::apply(line, &setup, self.band);
-        self.beat();
+        beat();
         r
     }
 
@@ -449,7 +494,7 @@ impl Hardware for Radio {
     }
 
     fn record(&mut self, b: &mut Block) {
-        self.beat();
+        beat();
         let Sound::In(h) = self.sound else {
             b.fill(0);
             return self.broken(Self::open_input);
@@ -490,7 +535,7 @@ impl Hardware for Radio {
     }
 
     fn play(&mut self, b: &Block) {
-        self.beat();
+        beat();
         let Sound::Out(h) = self.sound else {
             return self.broken(Self::open_output);
         };
@@ -517,7 +562,7 @@ impl Hardware for Radio {
     }
 
     fn ptt(&mut self, on: bool) {
-        self.beat();
+        beat();
         ON_SINCE.store(if on { ms().max(1) } else { 0 }, Relaxed);
         set(self.board.ptt, !on);
     }

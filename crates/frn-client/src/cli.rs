@@ -299,7 +299,7 @@ fn edit(cmd: &str, a: &[String], path: &Path) -> Option<Outcome> {
     if !known.contains(&cmd) {
         return None;
     }
-    let _file = frn_common::fsutil::lock_folder(path);
+    let _file = frn_common::fsutil::lock_folder(path, std::time::Duration::from_secs(1));
     let mut ini = match Ini::load(path) {
         Ok(i) => i,
         Err(e) => {

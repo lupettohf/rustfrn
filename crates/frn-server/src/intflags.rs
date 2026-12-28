@@ -141,8 +141,12 @@ pub fn change(text: &str, client: &str, room: &str, flags: &str) -> String {
     lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect()
 }
 
-/// Removes everything about a room.
+/// Removes everything about a room. The name `*` stands for the whole server,
+/// also when a room is called that.
 pub fn without_room(text: &str, room: &str) -> String {
+    if room == "*" {
+        return text.to_owned();
+    }
     let keep = |l: &&str| !entry(l).is_some_and(|(_, n, _)| n.to_lowercase() == room.to_lowercase());
     text.lines().filter(keep).flat_map(|l| [l, "\n"]).collect()
 }

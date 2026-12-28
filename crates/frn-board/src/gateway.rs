@@ -107,6 +107,11 @@ pub struct Gateway<H> {
     deaf_until: u64,
     /// Voice from the server is dropped until the room is quiet.
     muted: bool,
+    /// Time on air without a real pause, and when it ended last.
+    air: u32,
+    off_since: u64,
+    /// After the longest transmission nothing is sent until then.
+    rest_until: u64,
     /// Since the last identification: when it was, and if we sent since.
     identified: u64,
     sent_since: bool,
@@ -121,6 +126,10 @@ pub struct Gateway<H> {
 const GAP: u32 = 3000;
 const MAX_WAITING: usize = 75;
 const MAX_CALLS: usize = 10;
+/// A shorter pause between transmissions does not count as one.
+const PAUSE: u64 = 1000;
+/// How long the server has to be quiet after the longest transmission.
+const REST: u64 = 10_000;
 
 impl<H: Hardware> Gateway<H> {
     pub fn new(app: Arc<App>, events: Receiver<Event>, mut hw: H) -> Self {
@@ -145,6 +154,9 @@ impl<H: Hardware> Gateway<H> {
             down: None,
             deaf_until: 0,
             muted: false,
+            air: 0,
+            off_since: 0,
+            rest_until: 0,
             identified: 0,
             sent_since: false,
             last_call: 0,
@@ -161,6 +173,10 @@ impl<H: Hardware> Gateway<H> {
     /// One step of 40 ms.
     pub fn step(&mut self) {
         self.now += u64::from(BLOCK_MS);
+        self.app.status().now = self.now;
+        if self.app.held() {
+            self.stop_down();
+        }
         while let Ok(e) = self.events.try_recv() {
             self.event(e);
         }
@@ -214,7 +230,12 @@ impl<H: Hardware> Gateway<H> {
             // Somebody else was faster.
             self.refuse_up();
         }
-        if self.muted || !self.ready || self.carrier.open {
+        if self.now < self.rest_until {
+            // The server has to be quiet for a while, whatever it calls that.
+            self.rest_until = self.now + REST;
+            return;
+        }
+        if self.muted || !self.may_send() {
             return;
         }
         if self.down.is_none() {
@@ -260,7 +281,7 @@ impl<H: Hardware> Gateway<H> {
                 self.sent_since = true;
             }
             Action::Quiet => {
-                self.muted = self.down.as_ref().is_some_and(|d| d.voice && !d.ended);
+                self.muted |= self.down.as_ref().is_some_and(|d| d.voice && !d.ended);
                 self.stop_down();
             }
         }
@@ -400,8 +421,12 @@ impl<H: Hardware> Gateway<H> {
 
     // ---- server to radio
 
+    fn may_send(&self) -> bool {
+        self.ready && !self.carrier.open && !self.app.held() && self.now >= self.rest_until
+    }
+
     fn announce(&mut self, t: Tones) {
-        if !self.ready || self.carrier.open {
+        if !self.may_send() {
             return;
         }
         if self.down.is_none() {
@@ -414,6 +439,10 @@ impl<H: Hardware> Gateway<H> {
 
     fn start(&mut self, who: Option<String>) {
         self.before.clear();
+        // Switching off for a moment is no pause.
+        if self.now - self.off_since >= PAUSE {
+            self.air = 0;
+        }
         self.hw.talk();
         self.hw.ptt(true);
         self.sent_since = true;
@@ -438,10 +467,11 @@ impl<H: Hardware> Gateway<H> {
         let (gain, tone_level, tail) = (self.s.number(Key::GainOut), self.s.number(Key::ToneLevel), self.ms(Key::Tail));
         let Some(d) = &mut self.down else { return };
         d.ms += BLOCK_MS;
+        self.air += BLOCK_MS;
         d.gap += BLOCK_MS;
         d.ended |= d.gap > GAP;
         let mut b = SILENT;
-        let too_long = d.ms > limit;
+        let too_long = self.air > limit;
         if too_long {
             (d.ended, d.voice) = (true, false);
             d.queue.clear();
@@ -474,8 +504,9 @@ impl<H: Hardware> Gateway<H> {
                 _ => {
                     d.tail += BLOCK_MS;
                     if d.tail > tail || too_long {
-                        // A server that never stops must be quiet once.
-                        self.muted |= too_long;
+                        if too_long {
+                            self.rest_until = self.now + REST;
+                        }
                         return self.stop_down();
                     }
                 }
@@ -488,6 +519,7 @@ impl<H: Hardware> Gateway<H> {
         if self.down.take().is_some() {
             self.hw.ptt(false);
             self.hw.listen();
+            self.off_since = self.now;
             self.filter = HighPass::new();
             self.carrier = Carrier::default();
             self.deaf_until = self.now + u64::from(self.ms(Key::Lockout));
@@ -514,7 +546,7 @@ impl<H: Hardware> Gateway<H> {
             return;
         }
         // Stations must identify themselves also after the last transmission.
-        if self.now >= self.deaf_until {
+        if self.now >= self.deaf_until && self.may_send() {
             if let Some(t) = self.identification() {
                 self.announce(t);
                 self.sent_since = false;
@@ -747,6 +779,62 @@ mod tests {
         let c = b.g.app.status().calls[0].clone();
         assert_eq!((c.who.as_str(), c.ms, c.from_radio), ("BBB, Joe", 2000, false));
     }
+    /// Lets somebody talk for a time while the server claims each packet to be
+    /// a new call. Returns the time on air.
+    fn flood(b: &mut Bench, seconds: u32) -> u32 {
+        let mut on = 0;
+        for _ in 0..seconds * 5 {
+            b.server.send(Event::Idle).unwrap();
+            b.voice("A");
+            for _ in 0..5 {
+                b.run(BLOCK_MS);
+                on += if b.on_air() { BLOCK_MS } else { 0 };
+            }
+        }
+        on
+    }
+    #[test]
+    fn a_server_cannot_get_around_the_limit() {
+        let mut b = Bench::new(&[("limit_out", "10")]);
+        assert!(flood(&mut b, 300) < 11_000);
+    }
+    #[test]
+    fn stop_means_stop() {
+        let mut b = Bench::new(&[]);
+        for _ in 0..3 {
+            b.voice("A");
+            b.run(200);
+            b.g.app.act(Action::Quiet);
+            b.run(BLOCK_MS);
+            assert!(!b.on_air());
+        }
+        b.voice("A");
+        b.run(200);
+        assert!(!b.on_air());
+    }
+    #[test]
+    fn nothing_is_sent_while_the_program_changes() {
+        let mut b = Bench::new(&[]);
+        b.voice("A");
+        b.run(400);
+        assert!(b.on_air());
+        b.g.app.update(5, &mut &b"12345"[..]).unwrap();
+        b.run(BLOCK_MS);
+        assert!(!b.on_air());
+        b.g.app.act(Action::Test);
+        b.voice("A");
+        b.run(400);
+        assert!(!b.on_air());
+    }
+    #[test]
+    fn settings_are_never_lost() {
+        let mut b = Bench::new(&[("rx_freq", "145.5")]);
+        (0..30).for_each(|_| b.g.app.act(Action::Identify));
+        b.g.app.change(|s| s.change(&[("rx_freq".into(), "146.5".into())])).unwrap();
+        b.g.app.act(Action::Quiet);
+        b.run(BLOCK_MS);
+        assert_eq!(b.g.s.text(Key::RxFreq), "146.5");
+    }
     #[test]
     fn the_transmitter_always_goes_off() {
         // The server falls silent without saying so.
@@ -765,8 +853,12 @@ mod tests {
             b.run(200);
             assert!(!b.on_air());
         }
-        // Once it was quiet, voice is welcome again.
+        // Once it was quiet for a while, voice is welcome again.
         b.server.send(Event::Idle).unwrap();
+        b.voice("A");
+        b.run(200);
+        assert!(!b.on_air());
+        b.run(REST as u32);
         b.voice("A");
         b.run(200);
         assert!(b.on_air());

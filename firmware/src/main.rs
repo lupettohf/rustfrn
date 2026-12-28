@@ -32,6 +32,7 @@ esp_idf_svc::sys::esp_app_desc!();
 type Error = Box<dyn std::error::Error>;
 
 fn main() {
+    hardware::start_silent();
     esp_idf_svc::sys::link_patches();
     if let Err(e) = run() {
         println!("{e}");
@@ -73,9 +74,9 @@ fn run() -> Result<(), Error> {
     ThreadSpawnConfiguration { name: Some(c"voice"), stack_size: 12 * 1024, priority: 15, pin_to_core: Some(Core::Core1), ..Default::default() }.set()?;
     let a = app.clone();
     std::thread::Builder::new().stack_size(12 * 1024).spawn(move || {
+        system::watch_this_thread();
         radio.connect();
         *band.lock().unwrap_or_else(|e| e.into_inner()) = radio.band();
-        system::watch_this_thread();
         let mut g = Gateway::new(a, rx, radio);
         loop {
             g.step();
@@ -95,7 +96,7 @@ fn run() -> Result<(), Error> {
         if button.held() {
             println!("The password of the page is deleted");
             app.keep(Key::PageHash, "")?;
-            system::restart_soon();
+            app.restart();
             std::thread::sleep(Duration::from_secs(5));
         }
         if !confirmed && start.elapsed().as_secs() > 30 && hardware::alive() && network.up.load(Relaxed) {

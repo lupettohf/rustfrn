@@ -1,7 +1,8 @@
 //! File helpers.
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Replaces `path` atomically, keeping its permission bits. New files are
 /// created readable by the owner only, as they may contain passwords.
@@ -15,10 +16,16 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     tmp_name.push(name);
     tmp_name.push(format!(".{}.tmp", std::process::id()));
     let tmp = target.with_file_name(tmp_name);
-    let mode = std::fs::metadata(&target).map_or(0o600, |m| m.permissions().mode() & 0o777);
+    let old = std::fs::metadata(&target).ok();
+    let mode = old.as_ref().map_or(0o600, |m| m.permissions().mode() & 0o777);
     let _ = std::fs::remove_file(&tmp);
     let write = || {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+        // An administrator must not take the file away from the service.
+        // Others cannot give files away, and need not.
+        if let Some(o) = &old {
+            let _ = fchown(&f, Some(o.uid()), Some(o.gid()));
+        }
         f.write_all(data)?;
         f.sync_all()?;
         std::fs::rename(&tmp, &target)
@@ -29,19 +36,22 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 /// Keeps other processes from changing files in the same folder while this is
-/// held. Somebody who does not let go in time is ignored.
-pub fn lock_folder(file: &Path) -> Option<std::fs::File> {
+/// held. Somebody who does not let go within `patience` is ignored.
+pub fn lock_folder(file: &Path, patience: Duration) -> Option<std::fs::File> {
     let target = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_owned());
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let f = std::fs::File::open(dir).ok()?;
-    for _ in 0..100 {
+    let end = Instant::now() + patience;
+    loop {
         // SAFETY: the descriptor belongs to an open file.
         if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&f), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Some(f);
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    None
 }
 
 #[cfg(test)]

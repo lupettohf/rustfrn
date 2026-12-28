@@ -19,7 +19,10 @@ const VERSION: &str = "2014004";
 /// Voice travels in pieces of 200 ms.
 pub const VOICE: usize = 5 * BLOCK_BYTES;
 /// The page shows so many people at most; longer lists do not fit into memory.
-const MAX_PEOPLE: usize = 150;
+const MAX_PEOPLE: usize = 100;
+/// Longest name of somebody, or of a room, in bytes. Together with the other
+/// limits this is what a server can make us remember.
+const MAX_NAME: usize = 64;
 const MAX_ROOMS: usize = 100;
 const MAX_LINE: usize = 2048;
 const MAX_ITEMS: usize = 10_000;
@@ -79,6 +82,8 @@ pub struct Link {
     changed: Condvar,
     state: Mutex<State>,
     out: Mutex<Option<(SyncSender<Vec<u8>>, Shared)>>,
+    /// The connection attempt for which a thread looks after the main server.
+    probing: Mutex<Option<u32>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -97,6 +102,7 @@ impl Link {
             changed: Condvar::new(),
             state: Mutex::default(),
             out: Mutex::default(),
+            probing: Mutex::default(),
         }
     }
     pub fn state(&self) -> MutexGuard<'_, State> {
@@ -220,14 +226,30 @@ impl Link {
             backup: info.backup,
             ..State::default()
         };
-        if on_backup {
+        // One is enough, also when the connection breaks again and again.
+        if on_backup && lock(&self.probing).replace(turn) != Some(turn) {
             let (link, main) = (self.clone(), main.clone());
+            let run = move || {
+                link.probe(&main, turn);
+                let mut p = lock(&link.probing);
+                if *p == Some(turn) {
+                    *p = None;
+                }
+            };
             // Without this thread we just stay longer on the backup server.
-            let _ = thread("frn-probe", STACK, move || link.probe(&main, turn));
+            if thread("frn-probe", STACK, run).is_err() {
+                *lock(&self.probing) = None;
+            }
         }
         let mut incoming = Incoming { r: reader, link: self };
         let _ = events.send(Event::Online);
+        let mut messages = 0u32;
         while let Ok(e) = incoming.next() {
+            // A server that floods us must not take all the time of the chip.
+            messages = messages.wrapping_add(1);
+            if messages.is_multiple_of(32) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             if let Some(e) = e {
                 if events.send(e).is_err() {
                     break;
@@ -326,6 +348,13 @@ fn text(b: &[u8]) -> String {
     clean(&std::str::from_utf8(b).map_or_else(|_| b.iter().map(|b| char::from(*b)).collect(), str::to_owned))
 }
 
+fn cut(mut s: String) -> String {
+    let end = (0..=s.len().min(MAX_NAME)).rev().find(|i| s.is_char_boundary(*i));
+    s.truncate(end.unwrap_or(0));
+    s.shrink_to_fit();
+    s
+}
+
 fn read_line(r: &mut Reader, end: Option<Instant>) -> io::Result<Vec<u8>> {
     let mut l = Vec::new();
     loop {
@@ -399,7 +428,7 @@ fn login(s: &Settings, to: &(String, u16), room: &str) -> Result<(Shared, Reader
     let host = tag(&l, "BN").map(text).unwrap_or_default();
     let usable = !host.is_empty() && host.len() <= 100 && host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b));
     let port = number("BP").and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0 && usable);
-    let room = tag(&l, "NT").map_or_else(|| room.to_owned(), text);
+    let room = tag(&l, "NT").map_or_else(|| room.to_owned(), |t| cut(text(t)));
     Ok((w, r, Info { room, backup: port.map(|p| (host, p)) }))
 }
 
@@ -417,7 +446,7 @@ fn alive(to: &(String, u16)) -> bool {
 }
 
 fn person(line: &[u8]) -> Person {
-    let short = |b: &[u8]| text(b).chars().take(50).collect::<String>();
+    let short = |b: &[u8]| cut(text(b));
     if line.first() == Some(&b'<') {
         let t = |k| tag(line, k).map(short).unwrap_or_default();
         return Person { callsign: t("ON"), city: t("CT") };
@@ -507,6 +536,8 @@ impl Incoming<'_> {
             }
             3 | 0x83 => {
                 self.array::<2>()?;
+                // The old list goes first, there is not room for both.
+                link.state().people = Vec::new();
                 let mut l = Vec::new();
                 let n = self.lines(|p| if l.len() < MAX_PEOPLE { l.push(person(&p)) })?;
                 let mut s = link.state();
@@ -525,8 +556,9 @@ impl Incoming<'_> {
                 link.state().count = n;
             }
             5 => {
+                link.state().rooms = Vec::new();
                 let mut l = Vec::new();
-                self.lines(|n| if l.len() < MAX_ROOMS { l.push(text(&n)) })?;
+                self.lines(|n| if l.len() < MAX_ROOMS { l.push(cut(text(&n))) })?;
                 link.state().rooms = l;
             }
             // Text messages and the lists for administrators.
@@ -570,14 +602,20 @@ pub mod tests {
         }
     }
     #[test]
+    fn long_names_are_cut() {
+        assert_eq!(cut("ü".repeat(500)).len(), MAX_NAME);
+        assert_eq!(cut(format!("x{}", "€".repeat(500))).len(), MAX_NAME);
+        assert_eq!(cut("short".into()), "short");
+    }
+    #[test]
     fn edits_of_a_long_list() {
         let mut s = state(400);
-        for e in ["0190+80203END", "0000-1", "0095+80203NEW", "012C-5", "0094-9"] {
+        for e in ["0190+80203END", "0000-1", "0063+80203NEW", "012C-5", "0062-9"] {
             edit(&mut s, e.as_bytes()).unwrap();
         }
         // After the removals the kept part is shorter, but still right.
-        assert_eq!((s.count, s.people.len()), (400 + 1 - 1 + 1 - 5 - 9, 148));
-        assert_eq!((s.people[0].callsign.as_str(), s.people[147].callsign.as_str()), ("P1", "P148"));
+        assert_eq!((s.count, s.people.len()), (400 + 1 - 1 + 1 - 5 - 9, 98));
+        assert_eq!((s.people[0].callsign.as_str(), s.people[97].callsign.as_str()), ("P1", "P98"));
     }
     #[test]
     fn people() {

@@ -144,7 +144,7 @@ pub fn described(number: impl Fn(&str) -> Option<i32>, text: impl Fn(&str) -> Op
     let bias = text("ADC_BIAS").and_then(|t| t.trim().parse::<f32>().ok()).filter(|v| (0.0..=3.3).contains(v));
     let known = [V1, V2C, V2].into_iter().find(|b| b.squelch == squelch && b.wide_input == wide_input);
     let base = known.unwrap_or(Board { name: "KV4P HT", ..V1 });
-    let b = Board {
+    let mut b = Board {
         rx: pin("PIN_RF_RXD", V1.rx, &input)?,
         tx: pin("PIN_RF_TXD", V1.tx, &output)?,
         ptt: pin("PIN_PTT", V1.ptt, &output)?,
@@ -165,6 +165,11 @@ pub fn described(number: impl Fn(&str) -> Option<i32>, text: impl Fn(&str) -> Op
     let bias_pin = 51 - b.audio_out;
     if b.bias_mv > 0 {
         used.push(bias_pin);
+    }
+    // Lights are not worth refusing a board, but they get only free pins.
+    for light in [&mut b.led, &mut b.pixel] {
+        *light = light.filter(|p| !used.contains(p));
+        used.extend(*light);
     }
     let n = used.len();
     used.sort_unstable();
@@ -211,6 +216,13 @@ mod tests {
         for bad in [("PIN_PTT", 6), ("PIN_PTT", 34), ("PIN_PTT", 19), ("PIN_AUDIO_IN", 4), ("PIN_SQ", 26), ("PIN_RF_TXD", -1)] {
             assert_eq!(from(&[("HWCONFIG", 1), bad]), None, "{bad:?}");
         }
+    }
+    #[test]
+    fn lights_never_get_the_pin_of_the_transmitter() {
+        let b = from(&[("HWCONFIG", 1), ("PIN_LED", 18), ("PIN_PIXELS", 18)]).unwrap();
+        assert_eq!((b.led, b.pixel), (None, None));
+        let b = from(&[("HWCONFIG", 1), ("PIN_PTT", 2)]).unwrap();
+        assert_eq!((b.led, b.pixel), (None, Some(13)));
     }
     #[test]
     fn detection() {

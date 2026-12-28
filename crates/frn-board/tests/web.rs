@@ -201,10 +201,32 @@ fn broken_requests() {
     assert_eq!(s.raw(b"POST /api/login HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FRN: 1\r\nContent-Length: -1\r\n\r\n").0, 400);
     assert_eq!(s.raw(format!("POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1\r\nX-FRN: 1\r\nCookie: frn={c}\r\nContent-Length: 90000\r\n\r\n").as_bytes()).0, 413);
     assert_eq!(s.get("/../Cargo.toml", &c).0, 404);
-    // Somebody who sends nothing does not stop the page for long.
-    let idle = TcpStream::connect(s.at).unwrap();
+    // Many tiny fields would need much memory.
+    assert_eq!(s.post("/api/login", "", &"=&".repeat(600)).0, 400);
+    assert_eq!(s.post("/api/login", "", &"=&".repeat(1000)).0, 413);
+    assert_eq!(s.post("/api/settings", &c, &"=&".repeat(2900)).0, 400);
+    // Those who say nothing do not keep others waiting.
+    let idle: Vec<_> = (0..8).map(|_| TcpStream::connect(s.at).unwrap()).collect();
     let start = std::time::Instant::now();
     assert_eq!(s.get("/", "").0, 200);
-    assert!(start.elapsed().as_secs() < 6);
+    assert!(start.elapsed().as_millis() < 500);
     drop(idle);
+}
+
+#[test]
+fn a_call_newer_than_the_clock() {
+    let s = site();
+    let c = s.set_up();
+    s.app.status().calls.push_front(frn_board::app::Call { at: 5000, ms: 900, ..Default::default() });
+    assert!(s.get("/api/state", &c).1.contains("\"ago\":0,\"secs\":1}]"));
+}
+
+#[test]
+fn deleted_settings_stay_deleted() {
+    let s = site();
+    let c = s.set_up();
+    assert_eq!(s.post("/api/reset", &c, "").0, 200);
+    s.app.remember(Key::Learned, "backup:1");
+    assert!(!s.fake.saved.lock().unwrap().contains("page_hash=2"));
+    assert_eq!(s.app.settings().text(Key::PageHash), "");
 }

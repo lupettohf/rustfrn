@@ -64,43 +64,14 @@ features and wiring: https://github.com/JigenDaisuke/KV4P-FRN-Gateway (GPL-3.0: 
 - [x] DTMF room change, courtesy tones, station identification
 - [x] Web page: status and settings, four languages, password; update over Wi-Fi
 - [x] Tests of everything that does not need the board; hardware checks listed in the README
-- [ ] **Milestone commit + control check**
+- [x] **Milestone commit + control check**
 
 ## 7. Second security check
-- [ ] Re-audit with the web UI and REST API: tokens and scopes, proxy headers, login, sessions, CSRF, injection, access from the network
-- [ ] **Final commit + control check**
+- [x] Re-audit with the web UI and REST API: tokens and scopes, proxy headers, login, sessions, CSRF, injection, access from the network
+- [x] Audit of the firmware: transmitter safety, memory, hostile servers, page
+- [x] **Final commit + control check**
 
-### Found by the second security audit
-- [x] CM108/COM wires from the web only on real hidraw and serial devices, checked again when opened
-- [x] Transmitter off when the sound card stalls while playing out (drain blocks, core has no own limit)
-- [x] intflags.cfg: deleted room or bad flags make the file unreadable
-- [x] Web connections limited per address
-- [x] Lock between processes for the ini file
-- [x] Minor: warning for undeclared proxy and fading lockout; stored passwords and changed hosts; log and scope control; owner and mode of web-password.txt
-
-### Found by the second comparison of the server (details: scratchpad re-srv)
-- [x] A1 base folder is that of the program (like the original), then the current one
-- [x] A2 DataDir only for the *.dat files
-- [x] A3 A4 intflags reread disconnects as the original; NOLIST ignored for DIFF/UTF8 clients
-- [x] A5 A6 A7 mute/block rules: keep an existing mute, replace offline, ExactMuteBlock
-- [x] A8 author name in both charsets (field 9 and tag A)
-- [x] A9 A10 refused login: notice and SEF
-- [x] A11 room without active manager falls back to STANDALONE
-- [x] A12 movetemp 0
-- [x] B flood limit, BANDWIDTH time, OutputBufferFactor=0, rights list on mode change, no CD at stop, setloglevel values, pid file text
-- [x] C CommandLogLevel, LogAdmin like the original, start-up lines, extension flags, handshake details, NetFrom
-
-### Found by the second comparison of the client (details: scratchpad re-cli*)
-- [x] 1 RX ends at the server's marker, not after 0.6 s; long safety timeout only
-- [x] 2 RxAlign drops late sound as the original
-- [x] 3 band replaced for PC and crosslink clients; ClientType by prefix
-- [x] 4 forced backup without address or port stops with an error
-- [x] 5 16 manager answers NU, NOK, "-"
-- [x] 6 [System].CharsetName for log and console
-- [x] 7 mutetemp 0, movetemp 0
-- [x] 8 LogRxLong; 9 option values by prefix; 17 factor 0; 18 LoopProtectionTime as time; 19 ProxyCharsetName
-- [x] 10 reopen a sound card that hangs
-- [x] 11 12 13 LogTiming counters, diagnostic switches, command log
-- [x] 14 15 buffers, checkinput
-- [x] 20 second dynamic password
-- [x] settings without effect in the original too: not shown in the web interface (LogKeepalive)
+## 8. Recheck against the original goals
+- [ ] Every feature and setting of the original client and server is there, or named as missing
+- [ ] Bugs, missing pieces, leftovers
+- [ ] **Commit + control check**

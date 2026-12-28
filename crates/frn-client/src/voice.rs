@@ -202,15 +202,16 @@ impl Core {
         match e {
             audio::Event::Captured(b) => self.captured(&b),
             audio::Event::Need(id) => {
-                self.voice.asked = None;
+                // A late answer about an earlier player tells nothing about this one.
                 if let Some(p) = self.voice.play.as_mut().filter(|p| p.id == id) {
+                    self.voice.asked = None;
                     p.starved = false;
                     self.feed();
                 }
             }
             audio::Event::Drained(id) => {
-                self.voice.asked = None;
                 if self.voice.play.as_ref().is_some_and(|p| p.id == id) {
+                    self.voice.asked = None;
                     self.play_ended();
                 }
             }

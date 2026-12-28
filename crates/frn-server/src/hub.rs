@@ -1072,7 +1072,7 @@ impl Hub {
             c.back = None;
             let c = &self.clients[&cid];
             let Some(to) = self.find_room(&name) else { continue };
-            let role = self.role_of(&c.p.email, &c.p.id, &self.rooms[to]);
+            let role = self.proven_role(c, &self.rooms[to]);
             // Without a place to return to, the client stays where it is.
             if self.refuse(cid, &c.p, role, &self.rooms[to]).is_none() {
                 if self.log_level >= 5 {

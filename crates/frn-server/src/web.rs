@@ -182,7 +182,7 @@ impl Hub {
                     let p = self.cfg.intflags_file.clone();
                     let _file = file_lock(&p);
                     write_atomic(&p, new.as_bytes()).map_err(|e| format!("{} could not be saved: {e}", p.display()))?;
-                    self.reread_flags("")?;
+                    self.read_default_flags();
                 }
                 Ok(answer)
             }
@@ -222,10 +222,20 @@ impl Hub {
             "room" => return Ok(self.web_room_page(i)),
             "chat" => return Ok(json!({ "messages": self.chat.of(&room) })),
             "say" => self.owner_message(i, text(a, "text")?),
-            "mute" => self.set_mute(&room, &client_id(a)?, on()?, secs(a)?, &by),
+            "mute" => {
+                let id = client_id(a)?;
+                // A new time replaces the old one.
+                self.set_mute(&room, &id, false, None, &by);
+                if on()? {
+                    self.set_mute(&room, &id, true, secs(a)?, &by);
+                }
+            }
             "block" => {
                 let id = client_id(a)?;
-                self.set_block(&room, &id, on()?, secs(a)?, &by);
+                self.set_block(&room, &id, false, None, &by);
+                if on()? {
+                    self.set_block(&room, &id, true, secs(a)?, &by);
+                }
                 if on()? && !self.is_blocked(&room, &id) {
                     return Err("Owners cannot be blocked.".into());
                 }
@@ -479,12 +489,8 @@ impl Hub {
         let _file = file_lock(&self.cfg.intflags_file);
         let new = intflags::change(&self.switches_text()?, &who, room, flags);
         let p = self.cfg.intflags_file.clone();
-        let old = self.switches_text()?;
         write_atomic(&p, new.as_bytes()).map_err(|e| format!("{} could not be saved: {e}", p.display()))?;
-        if let Err(e) = self.reread_flags("") {
-            let _ = write_atomic(&p, old.as_bytes());
-            return Err(e);
-        }
+        self.read_default_flags();
         Ok(json!({}))
     }
 }

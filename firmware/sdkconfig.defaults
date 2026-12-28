@@ -13,6 +13,9 @@ CONFIG_ESP_TASK_WDT_INIT=y
 CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 CONFIG_ESP_INT_WDT=y
+# Only the voice is watched: a busy network is no fault.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
 
 # Room for the voice: the network needs less than it takes by default.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6

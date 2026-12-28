@@ -95,7 +95,9 @@ fn hex(bytes: &[u8]) -> String {
 pub fn file_lock(file: &std::path::Path) -> FileLock {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let inside = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    FileLock { _outside: frn_common::fsutil::lock_folder(file), _inside: inside }
+    // Voices wait for us meanwhile.
+    let patience = std::time::Duration::from_millis(50);
+    FileLock { _outside: frn_common::fsutil::lock_folder(file, patience), _inside: inside }
 }
 pub struct FileLock {
     _outside: Option<std::fs::File>,

@@ -15,9 +15,17 @@ use std::{
 
 const HEAD: usize = 2048;
 const BODY: usize = 6000;
+/// Requests that need no login are short.
+const SMALL: usize = 1300;
+/// More than there are settings.
+const PAIRS: usize = 100;
 const PROGRAM: usize = 0x1E_0000;
 /// A visitor who is slower than this keeps the others waiting.
 const PATIENCE: Duration = Duration::from_secs(4);
+const HEAD_TIME: Duration = Duration::from_millis(1500);
+/// Connections that have not said anything yet, together and of one address.
+const WAITING: usize = 5;
+const WAITING_EACH: usize = 3;
 const SESSION: Duration = Duration::from_secs(12 * 3600);
 const ROUNDS: u32 = 20_000;
 /// Wrong passwords before an address has to wait.
@@ -86,6 +94,18 @@ fn list<T>(items: impl IntoIterator<Item = T>, f: impl Fn(T) -> String) -> Strin
     format!("[{}]", items.into_iter().map(f).collect::<Vec<_>>().join(","))
 }
 
+/// Adds `,"name":[…]`, without a copy of everything in between.
+fn put_list<T>(o: &mut String, name: &str, items: impl IntoIterator<Item = T>, f: impl Fn(&mut String, T)) {
+    let _ = write!(o, ",\"{name}\":[");
+    for (n, i) in items.into_iter().enumerate() {
+        if n > 0 {
+            o.push(',');
+        }
+        f(o, i);
+    }
+    o.push(']');
+}
+
 /// Reads `a=b&c=d` with percent signs.
 fn form(b: &[u8]) -> Option<Vec<(String, String)>> {
     let text = |s: &[u8]| {
@@ -104,8 +124,11 @@ fn form(b: &[u8]) -> Option<Vec<(String, String)>> {
         }
         String::from_utf8(o).ok()
     };
-    let pairs = b.split(|c| *c == b'&').filter(|p| !p.is_empty());
-    pairs
+    let pairs = || b.split(|c| *c == b'&').filter(|p| !p.is_empty());
+    if pairs().count() > PAIRS {
+        return None;
+    }
+    pairs()
         .map(|p| {
             let at = p.iter().position(|c| *c == b'=')?;
             Some((text(&p[..at])?, text(&p[at + 1..])?))
@@ -149,7 +172,10 @@ fn hash(password: &str, salt: &[u8]) -> String {
 }
 fn fits(password: &str, hash: &str) -> bool {
     let mut p = hash.split(':');
-    let (Some(n), Some(salt), Some(h)) = (p.next().and_then(|n| n.parse().ok()), p.next(), p.next()) else { return false };
+    let (Some(n), Some(salt), Some(h)) = (p.next().and_then(|n| n.parse::<u32>().ok()), p.next(), p.next()) else { return false };
+    if !(1000..=200_000).contains(&n) {
+        return false;
+    }
     let salt: Option<Vec<u8>> = salt.as_bytes().chunks(2).map(frn_common::proto::hex2).collect();
     salt.is_some_and(|s| same(&hex(&stretch(password, &s, n)), h))
 }
@@ -251,21 +277,43 @@ impl Web {
         Self { app, sessions: Vec::new(), wrong: Vec::new() }
     }
 
+    /// Browsers open connections in advance, and others may never say anything.
+    /// So a connection has its turn only when something has arrived.
     pub fn run(&mut self, l: &TcpListener) {
-        for s in l.incoming() {
-            match s {
-                Ok(mut s) => {
-                    let _ = self.serve(&mut s);
+        let mut waiting: Vec<(TcpStream, IpAddr, Instant)> = Vec::new();
+        let _ = l.set_nonblocking(true);
+        loop {
+            while let Ok((s, from)) = l.accept() {
+                if s.set_nonblocking(true).is_err() {
+                    continue;
                 }
-                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                let of_same = |w: &(TcpStream, IpAddr, Instant)| w.1 == from.ip();
+                if waiting.iter().filter(|w| of_same(w)).count() >= WAITING_EACH {
+                    let oldest = waiting.iter().position(of_same).unwrap_or(0);
+                    waiting.remove(oldest);
+                } else if waiting.len() >= WAITING {
+                    waiting.remove(0);
+                }
+                waiting.push((s, from.ip(), Instant::now()));
+            }
+            waiting.retain(|w| w.2.elapsed() < Duration::from_secs(10));
+            let spoke = |w: &(TcpStream, IpAddr, Instant)| {
+                !matches!(w.0.peek(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+            };
+            match waiting.iter().position(spoke) {
+                Some(n) => {
+                    let mut s = waiting.remove(n).0;
+                    let _ = s.set_nonblocking(false).and_then(|()| self.serve(&mut s));
+                }
+                None => std::thread::sleep(Duration::from_millis(15)),
             }
         }
     }
 
     fn serve(&mut self, s: &mut TcpStream) -> io::Result<()> {
-        s.set_write_timeout(Some(PATIENCE))?;
+        s.set_write_timeout(Some(PATIENCE / 2))?;
         let peer = s.peer_addr()?;
-        let r = match read_request(s, Instant::now() + PATIENCE) {
+        let r = match read_request(s, Instant::now() + HEAD_TIME) {
             Ok(r) => self.answer(&r, peer, s),
             Err(0) => return Ok(()),
             Err(code) => Err((code, "The request is not valid")),
@@ -283,8 +331,18 @@ impl Web {
             let _ = write!(head, "Set-Cookie: frn={c}; HttpOnly; SameSite=Strict\r\n");
         }
         head.push_str("\r\n");
-        s.write_all(head.as_bytes())?;
-        s.write_all(a.body.as_bytes())
+        // Counts for the whole answer, however slowly somebody reads.
+        let end = Instant::now() + 2 * PATIENCE;
+        for mut b in [head.as_bytes(), a.body.as_bytes()] {
+            while !b.is_empty() {
+                if Instant::now() > end {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                let n = s.write(&b[..b.len().min(1400)])?;
+                b = &b[n..];
+            }
+        }
+        Ok(())
     }
 
     /// Other pages must not reach us through a name that leads here.
@@ -328,14 +386,17 @@ impl Web {
         if !user && !matches!(r.path.as_str(), "/api/login" | "/api/password") {
             return Err((401, "Please log in"));
         }
-        if r.length > if program { PROGRAM } else { BODY } {
+        let longest = match user {
+            true if program => PROGRAM,
+            true => BODY,
+            false => SMALL,
+        };
+        if r.length > longest {
             return Err((413, "The request is too long"));
         }
         let mut body = Body { rest: &r.rest, left: r.length, s, pause: PATIENCE };
         if program && !get {
-            self.app.act(Action::Quiet);
-            self.app.system.update(r.length, &mut body).map_err(|e| (400, e))?;
-            self.app.system.restart();
+            self.app.update(r.length, &mut body).map_err(|e| (400, e))?;
             return done();
         }
         let mut b = Vec::new();
@@ -369,12 +430,11 @@ impl Web {
             }
             (false, "/api/action") => self.action(&f),
             (false, "/api/restart") => {
-                self.app.system.restart();
+                self.app.restart();
                 done()
             }
             (false, "/api/reset") => {
-                self.app.system.save("").map_err(|e| (500, e))?;
-                self.app.system.restart();
+                self.app.reset().map_err(|e| (500, e))?;
                 done()
             }
             _ => Err((404, "The request is not valid")),
@@ -480,34 +540,37 @@ impl Web {
         let first = self.app.settings().text(Key::PageHash).is_empty();
         let mut o = format!("{{\"user\":{user},\"first\":{first},\"nearby\":{}", first && self.nearby(peer));
         if see {
-            let l = self.app.link.state().clone();
-            let st = self.app.status().clone();
+            let l = self.app.link.state();
+            let size: usize = l.people.iter().map(|p| p.callsign.len() + p.city.len() + 8).sum();
+            o.reserve(2000 + size + l.rooms.iter().map(|r| r.len() + 4).sum::<usize>());
             let _ = write!(
                 o,
-                ",\"online\":{},\"trouble\":{},\"server\":{},\"backup\":{},\"room\":{},\"count\":{},\"people\":{},\"rooms\":{},\
-                 \"carrier\":{},\"level\":{:.0},\"on_air\":{},\"to_server\":{},\"speaker\":{},\"radio_trouble\":{},\"calls\":{}",
+                ",\"online\":{},\"trouble\":{},\"server\":{},\"backup\":{},\"room\":{},\"count\":{}",
                 l.online,
                 quoted(l.trouble),
                 quoted(&l.server),
                 l.on_backup,
                 quoted(&l.room),
-                l.count,
-                list(&l.people, |p| format!("[{},{}]", quoted(&p.callsign), quoted(&p.city))),
-                list(&l.rooms, |r| quoted(r)),
+                l.count
+            );
+            put_list(&mut o, "people", &l.people, |o, p| _ = write!(o, "[{},{}]", quoted(&p.callsign), quoted(&p.city)));
+            put_list(&mut o, "rooms", &l.rooms, |o, r| o.push_str(&quoted(r)));
+            drop(l);
+            let st = self.app.status().clone();
+            let _ = write!(
+                o,
+                ",\"carrier\":{},\"level\":{:.0},\"on_air\":{},\"to_server\":{},\"speaker\":{},\"radio_trouble\":{}",
                 st.carrier,
                 st.level,
                 st.on_air,
                 st.to_server,
                 quoted(&st.speaker),
-                quoted(st.radio_trouble),
-                list(&st.calls, |c| format!(
-                    "{{\"who\":{},\"radio\":{},\"ago\":{},\"secs\":{}}}",
-                    quoted(&c.who),
-                    c.from_radio,
-                    (st.now - c.at) / 1000,
-                    c.ms.div_ceil(1000)
-                )),
+                quoted(st.radio_trouble)
             );
+            put_list(&mut o, "calls", &st.calls, |o, c| {
+                let (ago, secs) = (st.now.saturating_sub(c.at) / 1000, c.ms.div_ceil(1000));
+                let _ = write!(o, "{{\"who\":{},\"radio\":{},\"ago\":{ago},\"secs\":{secs}}}", quoted(&c.who), c.from_radio);
+            });
         }
         if user {
             let i = self.app.system.info();

@@ -5,7 +5,10 @@ use crate::{
 };
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, Mutex, MutexGuard,
+    },
 };
 
 /// Services of the board outside of radio and sound.
@@ -82,6 +85,8 @@ pub struct App {
     settings: Mutex<Settings>,
     status: Mutex<Status>,
     actions: Mutex<VecDeque<Action>>,
+    /// The program is about to end or to be replaced: nothing is transmitted.
+    held: AtomicBool,
     pub system: Box<dyn System>,
 }
 
@@ -96,6 +101,7 @@ impl App {
             settings: Mutex::new(settings),
             status: Mutex::default(),
             actions: Mutex::default(),
+            held: AtomicBool::new(false),
             system,
         }
     }
@@ -107,9 +113,38 @@ impl App {
     }
     pub fn act(&self, a: Action) {
         let mut l = lock(&self.actions);
-        if l.len() < 16 {
-            l.push_back(a);
+        match a {
+            // These always arrive, the settings only in their last state.
+            Action::Settings(_) => l.retain(|o| !matches!(o, Action::Settings(_))),
+            Action::Quiet => l.retain(|o| matches!(o, Action::Settings(_))),
+            _ if l.len() >= 16 => return,
+            _ => {}
         }
+        l.push_back(a);
+    }
+    pub fn held(&self) -> bool {
+        self.held.load(Relaxed)
+    }
+    pub fn restart(&self) {
+        self.held.store(true, Relaxed);
+        self.system.restart();
+    }
+    /// Installs a new program and starts it. The transmitter stays off
+    /// meanwhile.
+    pub fn update(&self, size: usize, data: &mut dyn std::io::Read) -> Result<(), &'static str> {
+        self.held.store(true, Relaxed);
+        self.system.update(size, data).inspect_err(|_| self.held.store(false, Relaxed))?;
+        self.system.restart();
+        Ok(())
+    }
+    /// Forgets all settings and restarts.
+    pub fn reset(&self) -> Result<(), &'static str> {
+        let mut s = lock(&self.settings);
+        self.system.save("")?;
+        *s = Settings::default();
+        drop(s);
+        self.restart();
+        Ok(())
     }
     pub fn next_action(&self) -> Option<Action> {
         lock(&self.actions).pop_front()
