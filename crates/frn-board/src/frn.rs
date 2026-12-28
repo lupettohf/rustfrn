@@ -126,6 +126,9 @@ impl Link {
     pub fn enter(&self, room: &str) {
         self.change(|w| w.room = room.to_owned());
     }
+    pub fn room(&self) -> String {
+        lock(&self.want).room.clone()
+    }
     pub fn reconnect(&self) {
         self.change(|_| ());
     }
@@ -215,7 +218,9 @@ impl Link {
             self.hang_up();
             return broken;
         }
-        if let Some((host, port)) = &info.backup {
+        // The backup server may name the main one, which is down now.
+        let backup = info.backup.filter(|_| !on_backup);
+        if let Some((host, port)) = &backup {
             lock(&self.want).settings.set(Key::Learned, &format!("{host}:{port}"));
         }
         *self.state() = State {
@@ -223,7 +228,7 @@ impl Link {
             server: target.0.clone(),
             on_backup,
             room: info.room,
-            backup: info.backup,
+            backup,
             ..State::default()
         };
         // One is enough, also when the connection breaks again and again.

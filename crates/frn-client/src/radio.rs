@@ -287,7 +287,16 @@ impl Wire {
     pub fn get(&mut self) -> bool {
         let raw = match &self.kind {
             Kind::File(p) => p.exists(),
-            Kind::Gpio(p) => std::fs::read(p).is_ok_and(|b| b.first() == Some(&b'1')),
+            Kind::Gpio(p) => match std::fs::read(p) {
+                Ok(b) => {
+                    self.failed = false;
+                    b.first() == Some(&b'1')
+                }
+                Err(e) => {
+                    self.fail(format!("Getting value of wire {}: {e}", self.text));
+                    return false;
+                }
+            },
             Kind::Com { bits, .. } => {
                 let bits = *bits;
                 if !self.ready() {

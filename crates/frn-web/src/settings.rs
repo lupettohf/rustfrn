@@ -9,9 +9,10 @@
 //! be changed if the configuration file allows it. `~` marks settings whose
 //! change interrupts the service for a moment.
 //!
-//! Types: `text`, `secret`, `bool`, `port`, `time`, `int A..B [unit]`,
-//! `num A..B [unit]`, `device`, `wire` and `choice V,ALIAS=Label / ...`.
-use frn_common::{ini::Ini, value::{parse_bool, parse_port, parse_time}};
+//! Types: `text`, `secret`, `email`, `bool`, `port`, `ports`, `hours`,
+//! `time [A..B]`, `int A..B [unit]`, `num A..B [unit]`, `device`, `wire` and
+//! `choice V,ALIAS=Label / ...`.
+use frn_common::{ini::Ini, value::{format_time, is_valid_email, parse_bool, parse_port, parse_time, IpVersion}};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -20,7 +21,13 @@ enum Kind {
     Secret,
     Bool,
     Port,
-    Time,
+    Email,
+    /// `10024 10026/4`
+    Ports,
+    /// `0800-2200`
+    Hours,
+    /// Seconds, or with units; outside of the range the programs use the limit.
+    Time(Option<(i64, i64)>),
     Number { min: f64, max: f64, whole: bool, unit: String },
     /// Names under which each value is known, and its label.
     Choice(Vec<(Vec<String>, String)>),
@@ -97,11 +104,11 @@ impl Table {
                 "interrupts": s.interrupts, "locked": s.guarded && !allow_guarded, "set": v.is_some(),
             });
             let (name, value) = match &s.kind {
-                Kind::Text => ("text", v),
+                Kind::Text | Kind::Email | Kind::Ports | Kind::Hours => ("text", v),
                 Kind::Secret => ("secret", None),
                 Kind::Bool => ("bool", v.map(|v| parse_bool(&v).map_or(v, |b| if b { "Yes" } else { "No" }.into()))),
                 Kind::Port => ("port", v),
-                Kind::Time => ("time", v),
+                Kind::Time(_) => ("time", v),
                 Kind::Device => ("device", v),
                 Kind::Wire => ("wire", v),
                 Kind::Number { min, max, unit, .. } => {
@@ -146,12 +153,24 @@ impl Table {
             Kind::Text | Kind::Secret => {}
             Kind::Bool if parse_bool(v).is_none() => return bad("yes or no is expected."),
             Kind::Port if parse_port(v).is_none() => return bad("a port number from 1 to 65535 is expected."),
-            Kind::Time if parse_time(v).is_none() => return bad("a time such as 30, 5m, 2h or 1d is expected."),
-            Kind::Bool | Kind::Port | Kind::Time => {}
+            Kind::Email if !is_valid_email(v) => return bad("an e-mail address is expected."),
+            Kind::Ports if !v.split_whitespace().all(listen_port) => return bad("ports such as 10024 10026/4 are expected."),
+            Kind::Hours if !hours(v) => return bad("times such as 0800-2200 are expected."),
+            Kind::Time(range) => match (parse_time(v), range) {
+                (None, _) => return bad("a time such as 30, 5m, 2h or 1d is expected."),
+                (Some(t), Some((a, b))) if !(*a..=*b).contains(&t) => {
+                    return bad(&format!("a time from {} to {} is expected.", format_time(*a), format_time(*b)));
+                }
+                _ => {}
+            },
+            Kind::Bool | Kind::Port | Kind::Email | Kind::Ports | Kind::Hours => {}
             Kind::Number { min, max, whole, .. } => {
                 let n = v.replace(',', ".").parse::<f64>().ok().filter(|n| n.is_finite() && (!whole || n.fract() == 0.0));
                 if !n.is_some_and(|n| (*min..=*max).contains(&n)) {
                     return bad(&format!("a number from {min} to {max} is expected."));
+                }
+                if let Some(n) = n.filter(|_| *whole) {
+                    return Ok(Some(format!("{n:.0}")));
                 }
             }
             Kind::Choice(c) => match known(c, v) {
@@ -192,7 +211,14 @@ fn kind(t: &str) -> Option<Kind> {
         "secret" => Kind::Secret,
         "bool" => Kind::Bool,
         "port" => Kind::Port,
-        "time" => Kind::Time,
+        "email" => Kind::Email,
+        "ports" => Kind::Ports,
+        "hours" => Kind::Hours,
+        "time" if rest.is_empty() => Kind::Time(None),
+        "time" => {
+            let (a, b) = rest.split_once("..")?;
+            Kind::Time(Some((a.parse().ok()?, b.parse().ok()?)))
+        }
         "device" => Kind::Device,
         "wire" => Kind::Wire,
         "int" | "num" => {
@@ -209,8 +235,25 @@ fn kind(t: &str) -> Option<Kind> {
     })
 }
 
+/// The programs also understand the beginning of a name, such as `S` or `SEQ`.
 fn known(c: &[(Vec<String>, String)], v: &str) -> Option<String> {
-    c.iter().find(|(names, _)| names.iter().any(|n| n.eq_ignore_ascii_case(v))).map(|(n, _)| n[0].clone())
+    let begins = |n: &String| n.get(..v.len()).is_some_and(|n| n.eq_ignore_ascii_case(v));
+    let exact = c.iter().find(|(names, _)| names.iter().any(|n| n.eq_ignore_ascii_case(v)));
+    exact.or_else(|| c.iter().find(|(names, _)| !v.is_empty() && names.iter().any(begins))).map(|(n, _)| n[0].clone())
+}
+
+fn listen_port(v: &str) -> bool {
+    let (p, ip) = v.split_once('/').map_or((v, None), |(p, ip)| (p, Some(ip)));
+    parse_port(p).is_some() && ip.is_none_or(|ip| IpVersion::parse(ip).is_some())
+}
+
+/// Colons and blanks are allowed, as in the client.
+fn hours(v: &str) -> bool {
+    let time = |t: &str| {
+        let t: String = t.chars().filter(|c| *c != ':' && *c != ' ').collect();
+        t.len() == 4 && t.parse::<u32>().is_ok_and(|n| n <= 2400 && n % 100 < 60)
+    };
+    v.split_once('-').is_some_and(|(a, b)| time(a) && time(b))
 }
 
 /// ALSA names can carry a whole plug-in configuration: `file:` even runs
@@ -268,6 +311,7 @@ mod tests {
         let t = Table::parse(T);
         let c = |s: &str, k: &str, v: &str, g| t.check(s, k, Some(v), g, &["ALSA:x y".into()]);
         assert_eq!(c("S", "A", " 5 ", false), Ok(Some("5".into())));
+        assert_eq!(c("S", "A", "5.0", false), Ok(Some("5".into())));
         assert_eq!(c("S", "A", "", false), Ok(None));
         assert_eq!(c("S", "Mode", "3", false), Ok(Some("FRN".into())));
         for (s, k, v) in [
@@ -288,6 +332,25 @@ mod tests {
             assert!(c(s, k, v, false).is_err(), "{k}={v}");
         }
         assert!(c("T", "Script", "/bin/sh", true).is_ok());
+        assert_eq!(c("S", "Mode", "fr", false), Ok(Some("FRN".into())));
+        let t = Table::parse("= G\n[S]\nE | email | | E |\nP | ports | | P |\nH | hours | | H |\nT | time 10..1800 | 300 | T |");
+        for (k, v, good) in [
+            ("E", "a@b.it", true),
+            ("E", "x", false),
+            ("E", "a@b.it, c@d.it", false),
+            ("P", "10024 10026/4", true),
+            ("P", "abc", false),
+            ("P", "10024/5", false),
+            ("H", "0800-2200", true),
+            ("H", "22:00 - 06:30", true),
+            ("H", "junk", false),
+            ("H", "0860-2200", false),
+            ("T", "5m", true),
+            ("T", "5", false),
+            ("T", "1h", false),
+        ] {
+            assert_eq!(t.check("S", k, Some(v), false, &[]).is_ok(), good, "{k}={v}");
+        }
         for v in ["ALSA:default", "plughw:CARD=Device,DEV=0", "ALSA:x y"] {
             assert!(c("T", "Dev", v, false).is_ok(), "{v}");
         }

@@ -1,9 +1,14 @@
 Flags:
  -w, --width <width> - width of scale for audiolevel, audiolevelgain and serverlevel commands
  -p, --nopidfile - do not create PID-file on "run" or "debug" commands
- -u, --utf8: use UTF8 encoding for text output
  -r <c>, --deli <c>: delimiter char <c> for lists
+ -u, --utf8: use UTF8 encoding for text output
 Commands:
+ help - this help
+ audio - list of available audio devices
+ inaudio - list of supported input(capture) audio devices
+ outaudio - list of supported output(playback) audio devices
+ audioconfig - list of supported audio devices; for configuration file
  audiolevel [config] - check input audio levels with settings from configuration file
  audiolevelgain [config] - check input audio gained levels with settings from configuration file
  serverlevel [config] - check audio levels for server with full audio settings from configuration file
@@ -12,8 +17,20 @@ Commands:
  checkrateconfig [config] - check samplerates for audio devices from configuration file
  audiospeedconfig [config] - measure audio start/stop time for audio devices from configuration file
  checkinput interfacetype:devicename[:inputwire] [config] - check input wires; input audio must be set
+     example: checkinput COM:/dev/ttyS0
+     example: checkinput COM:/dev/ttyUSB0:CTS
+     example: checkinput VOX:250
+     example: checkinput CM108:/dev/hidraw0:VOLDN
+     example: checkinput CTRL:CTRL
  debug [config] - run program with output to stdout
  run [config] - run program with output to log file
+ daemon [config] - run program as daemon with output to log file
+ pidfilename [config] - show fact PID-file name
+ stop [config] - stop the running daemon, sends SIGTERM
+ reopenlog [config] - reopen log file for the running daemon; sends reopen signal
+ dreopenlog [config] - reopen log file for the running daemon; sends reopen command
+ deletepidfile [config] - delete saved PID-file
+ pid [config] - show PID of the daemon from PID-file
  register [config] - [re]register FRN account
  logfilename [config] - show fact LOG-file name
  dynpassfilename [config] - show fact dynamic password file name
@@ -32,7 +49,7 @@ Commands:
  unmute <clientid> [config] - unmute the client <clientid>
  block <clientid> [config] - block the client <clientid>
  blocktemp <time> <clientid> [config] - block the client <clientid> on time <time>
- unblock <clientid> [config] - unmute the client <clientid>
+ unblock <clientid> [config] - unblock the client <clientid>
  adminadd <clientid> [config] - add the client <clientid> into list of admins
  admindel <clientid> [config] - delete the client <clientid> from list of admins
  move <clientid> <netto> [config] - move the client <clientid> into network(room) <netto>
@@ -49,6 +66,10 @@ Commands:
  noticeclear [config] - clear access info notice
  logtext "text to log" [config] - write any text to log file
  disconnect [config] - disconnect from server and reconnect
+ setparameter <section> <parameter> "new text value" [config] - set "new text value" for <parameter> in <section>
+ clearparameter <section> <parameter> [config] - clear <parameter> in <section>
+ deleteparameter <section> <parameter> [config] - delete <parameter> from <section>
+ getparameter <section> <parameter> [config] - get text value of <parameter> from <section>
  cosdisable [config] - stop carrier detection on running daemon
  cosenable [config] - start carrier detection on running daemon
  cosstatus [config] - get carrier detection status on running daemon
@@ -58,22 +79,12 @@ Commands:
  radiodisable [config] - stop carrier detection and PTT control on running daemon
  radioenable [config] - start carrier detection and PTT control on running daemon
  radiostatus [config] - get carrier detection and PTT control status on running daemon
- carrieron [config] - turn carrier on with radio infterface CTRL
- carrieroff [config] - turn carrier off with radio infterface CTRL
+ carrieron [config] - turn carrier on with radio interface CTRL
+ carrieroff [config] - turn carrier off with radio interface CTRL
  networks [config] - show list of networks(rooms) on the server
  network [config] - show actual network(room) on the server
  uptime [config] - show uptime for running daemon
- setparameter <section> <parameter> "new text value" [config] - set "new text value" for <parameter> in <section>
- clearparameter <section> <parameter> [config] - clear <parameter> in <section>
- deleteparameter <section> <parameter> [config] - delete <parameter> from <section>
- getparameter <section> <parameter> [config] - get text value of <parameter> from <section>
- daemon [config] - run program as daemon with output to log file
- pidfilename [config] - show fact PID-file name
- stop [config] - stop the running daemon, sends SIGTERM
- reopenlog [config] - reopen log file for the running daemon; sends reopen signal
- dreopenlog [config] - reopen log file for the running daemon; sends reopen command
- deletepidfile [config] - delete saved PID-file
- pid [config] - show PID of the daemon from PID-file
  cmdport [config] - show port of the command channel
  amplitudeport [config] - show the amplitude port
  reload [config] - read the configuration file again and apply it to the running client
+ serverid <email> - calculate AlterFRN server ID for <email>

@@ -333,7 +333,7 @@ export class Settings {
     const names = s.type === 'device' && this.names ? this.names[s.key.startsWith('In') ? 'input' : 'output'] : null;
     const list = names ? `list-${s.key}` : null;
     return [
-      h('input', { ...common, value: now ?? '', placeholder: s.default ? tr('Default: {0}', s.default) : this.inherit || '', inputmode: number ? 'decimal' : null, list, onchange: change }),
+      h('input', { ...common, value: now ?? '', placeholder: s.default ? tr('Default: {0}', s.default) : s.key === 'OwnerEMail' ? '' : this.inherit || '', inputmode: number ? 'decimal' : null, list, onchange: change }),
       names ? h('datalist', { id: list }, names.map((n) => h('option', { value: n }))) : null,
     ];
   }
@@ -415,6 +415,15 @@ function accessPage() {
     if (v.new !== v.again) return toast(tr('The two new passwords differ.'), true);
     if (await act(() => post('password', { old: v.old, new: v.new }), tr('Password changed. Other browsers are logged out.'))) f.reset();
   };
+  // Browsers offer the clipboard only over HTTPS or on the same machine.
+  const copy = async (ev) => {
+    const code = ev.target.closest('.note').querySelector('code');
+    try { await navigator.clipboard.writeText(freshToken); } catch {
+      getSelection().selectAllChildren(code);
+      if (!document.execCommand('copy')) return;
+    }
+    toast(tr('Copied'));
+  };
   const input = (name, ac) => h('input', { type: 'password', name, required: true, autocomplete: ac, minlength: name === 'old' ? 1 : 10 });
   return [
     h('h1', null, tr('Password and API')),
@@ -426,7 +435,7 @@ function accessPage() {
           h('div.pad.stack', null,
             h('div', null, h('h3', null, tr('Open to everybody')), h('p.soft.small', null, tr('No token needed. Never includes e-mail or IP addresses.')), scopes(access.public_scopes, 'public-', access.public)))),
         freshToken ? h('div.note', null, h('div.grow', null, h('strong', null, tr('Copy this token now. It is not shown again.')), h('br'), h('code', null, freshToken)),
-          h('button', { type: 'button', onclick: () => navigator.clipboard?.writeText(freshToken).then(() => toast(tr('Copied'))) }, tr('Copy')),
+          h('button', { type: 'button', onclick: copy }, tr('Copy')),
           h('button', { type: 'button', onclick: () => { freshToken = null; render(); } }, tr('Done'))) : null,
         h('section.panel', null,
           h('div.bar', null, h('h2', null, tr('Tokens'))),
@@ -451,7 +460,9 @@ const SCOPES = {
 
 const log = { next: 0, lines: [], filter: '' };
 async function readLog() {
-  const r = await call('log', { after: log.next });
+  const after = log.next, r = await call('log', { after });
+  // Another answer was faster.
+  if (after !== log.next) return;
   if (r.next < log.next) log.lines = [];
   log.next = r.next;
   log.lines = [...log.lines, ...r.lines].slice(-1000);

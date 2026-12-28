@@ -434,6 +434,11 @@ impl Config {
         Ok(cfg)
     }
 
+    /// `reload` uses the other one of the two signals.
+    pub fn reload_signal(&self) -> i32 {
+        if self.reopen_signal == libc::SIGUSR1 { libc::SIGUSR2 } else { libc::SIGUSR1 }
+    }
+
     pub fn charset_name(&self) -> &str {
         self.charset.as_ref().map_or("BIN", |c| c.name())
     }

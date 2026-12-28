@@ -435,15 +435,23 @@ fn offline(cmd: &str, cfg: &Config) -> Option<i32> {
                 return Some(5);
             }
         },
-        "stop" | "reopenlog" => match process::read_pid(&cfg.pid_file) {
+        "reload" if cfg.command_enabled => return None,
+        "stop" | "reopenlog" | "reload" => match process::read_pid(&cfg.pid_file) {
             Err(e) => println!("ERROR: {e}"),
             Ok(p) if !process::running(&cfg.pid_file, p) => println!("ERROR: no process with PID={p}"),
             Ok(p) => {
-                let sig = if cmd == "stop" { libc::SIGTERM } else { cfg.reopen_signal };
+                let sig = match cmd {
+                    "stop" => libc::SIGTERM,
+                    "reload" => cfg.reload_signal(),
+                    _ => cfg.reopen_signal,
+                };
                 // SAFETY: plain signal delivery to a checked positive PID.
                 if unsafe { libc::kill(p, sig) } != 0 {
                     println!("ERROR: {}", std::io::Error::last_os_error());
                     return Some(3);
+                }
+                if cmd == "reload" {
+                    println!("The server reads its configuration again. The result is in the log: {}", cfg.log_file.display());
                 }
                 if cmd == "stop" {
                     for _ in 0..50 {

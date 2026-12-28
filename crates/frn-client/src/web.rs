@@ -6,7 +6,7 @@ use crate::{
     lists::{Item, Person},
     net::flag,
 };
-use frn_common::{chan::put_str, ini::Ini};
+use frn_common::{chan::put_str, id::is_valid_id, ini::Ini};
 use frn_web::{file_lock, json, route, settings::Table, App, Route, Value};
 use std::{
     collections::VecDeque,
@@ -41,11 +41,12 @@ fn table() -> &'static Table {
 const ON: &str = r#"{"on":true}"#;
 const OFF: &str = r#"{"on":false}"#;
 
-static ROUTES: [Route; 26] = [
+static ROUTES: [Route; 30] = [
     route("GET", "/status", "status", "status", "", "Connection, room, and who is speaking"),
     route("GET", "/clients", "clients", "clients", "", "Clients in the room"),
     route("GET", "/messages", "chat", "chat", "", "Recent messages"),
     route("POST", "/messages", "chat", "say", "", "Sends a message: {text}, and {to} for a private one"),
+    route("GET", "/room", "moderate", "room", "", "Clients with IDs, mutes, blocks, admins, access list, notice, as far as the server tells"),
     route("GET", "/details", "control", "overview", "", "Everything about connection, radio and room"),
     route("PUT", "/connection", "control", "work", ON, "Connects and stays connected"),
     route("DELETE", "/connection", "control", "work", OFF, "Disconnects and stays disconnected"),
@@ -64,6 +65,9 @@ static ROUTES: [Route; 26] = [
     route("DELETE", "/admins/{id}", "moderate", "admin", OFF, "Takes the admin role away"),
     route("PUT", "/access/{email}", "moderate", "right", ON, "Adds an address to the access list"),
     route("DELETE", "/access/{email}", "moderate", "right", OFF, "Removes an address from the access list"),
+    route("PUT", "/access/{email}/talk", "moderate", "mark", ON, "Lets a listed address talk when talking is limited"),
+    route("DELETE", "/access/{email}/talk", "moderate", "mark", OFF, "Takes that back"),
+    route("POST", "/clients/{id}/move", "moderate", "move", "", "Moves a client: {to}, {secs} for a limited time"),
     route("PUT", "/notice", "moderate", "notice", "", "Sets the notice: {text}"),
     route("PUT", "/limits", "moderate", "limits", "", "Who may connect and talk: {connect, talk}, true limits to the access list"),
     route("GET", "/settings", "settings", "settings", "", "All settings; passwords are never shown"),
@@ -107,6 +111,12 @@ fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
     a[k].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or(format!("{k} is missing"))
 }
 
+fn client_id(a: &Value) -> Result<&str, String> {
+    let id = text(a, "id")?;
+    // A server disconnects who sends a wrong one.
+    if is_valid_id(id.as_bytes()) { Ok(id) } else { Err("A client ID is expected.".into()) }
+}
+
 fn public_person(p: &Person, speaking: bool) -> Value {
     json!({
         "callsign": p.callsign, "city": p.city, "country": p.country, "band": p.band, "description": p.description,
@@ -138,9 +148,10 @@ impl Core {
                 let id = self.voice.receiving().map(|p| p.id.as_str());
                 let list: Vec<_> =
                     self.net.clients.iter().map(|p| public_person(p, Some(p.id.as_str()) == id)).collect();
-                return Ok(json!({ "clients": list }));
+                return Ok(json!({ "clients": list, "available": self.net.has_client_list() }));
             }
             "chat" => return Ok(json!({ "messages": self.chat.lines })),
+            "room" => return Ok(self.web_room()),
             "overview" => return Ok(self.web_overview()),
             "log" => {
                 let (next, lines) = self.log.since(a["after"].as_u64().unwrap_or(0));
@@ -161,10 +172,13 @@ impl Core {
             "cos" => self.cos_enabled = on()?,
             "say" => {
                 let (to, t) = (a["to"].as_str().unwrap_or(""), text(a, "text")?);
+                if !to.is_empty() && !is_valid_id(to.as_bytes()) {
+                    return Err("A client ID is expected.".into());
+                }
                 self.channel(b'U', |o| ["", to, t].iter().for_each(|v| put_str(o, v.as_bytes())))?;
             }
             "mute" | "block" => {
-                let (id, on) = (text(a, "id")?, on()?);
+                let (id, on) = (client_id(a)?, on()?);
                 let time = match secs()? {
                     0 => String::new(),
                     n => n.to_string(),
@@ -182,7 +196,7 @@ impl Core {
                     "right" => (b'G', "email"),
                     _ => (b'H', "email"),
                 };
-                let (who, on) = (text(a, key)?, on()?);
+                let (who, on) = (if key == "id" { client_id(a)? } else { text(a, key)? }, on()?);
                 self.channel(code, |o| {
                     put_str(o, b"");
                     put_str(o, who.as_bytes());
@@ -209,7 +223,7 @@ impl Core {
                 }
             }
             "move" => {
-                let (id, to, secs) = (text(a, "id")?, text(a, "to")?, secs()?);
+                let (id, to, secs) = (client_id(a)?, text(a, "to")?, secs()?);
                 self.channel(b'S', |o| {
                     put_str(o, id.as_bytes());
                     put_str(o, b"");
@@ -255,32 +269,47 @@ impl Core {
         json!({
             "uptime": self.started.elapsed().as_secs(), "version": crate::VERSION, "state": self.state().0,
             "server": online.then_some(&self.net.target.address), "room": online.then_some(&self.net.info.network),
-            "clients": self.net.count, "transmitting": self.voice.transmitting(),
+            "clients": self.count(), "transmitting": self.voice.transmitting(),
             "speaker": self.voice.receiving().map(|p| p.callsign.as_str()),
+        })
+    }
+
+    /// Not every server tells how many people are in the room.
+    fn count(&self) -> Option<usize> {
+        (self.net.list_mode() != flag::NOLIST).then_some(self.net.count)
+    }
+
+    fn web_room(&self) -> Value {
+        let n = &self.net;
+        let list = |l: &[Item]| l.iter().map(item).collect::<Vec<_>>();
+        json!({
+            "available": n.has_client_list(), "clients": n.clients.iter().map(person).collect::<Vec<_>>(), "count": self.count(),
+            "rooms": n.networks, "notice": n.notice, "connect": n.modes.0, "talk": n.modes.1,
+            "mutes": list(&n.mutes), "blocks": list(&n.blocks), "admins": list(&n.admins), "rights": list(&n.rights),
         })
     }
 
     fn web_overview(&self) -> Value {
         let (n, i) = (&self.net, &self.net.info);
         let (state, wait) = self.state();
-        let list = |l: &[Item]| l.iter().map(item).collect::<Vec<_>>();
-        json!({
+        let mut all = json!({
             "uptime": self.started.elapsed().as_secs(), "version": crate::VERSION, "pid": std::process::id(),
             "callsign": self.cfg.auth.callsign, "city": self.cfg.auth.city, "id": i.id,
             "work": n.work, "state": state, "wait": wait, "backup": n.on_backup,
             "server": n.target.address, "port": n.target.port,
             "room": if n.online() { &i.network } else { &n.target.network },
-            "role": role_name(i.role), "rank": i.role, "server_build": i.build, "limit": i.speech_limit, "notice": n.notice,
+            "role": role_name(i.role), "rank": i.role, "server_build": i.build, "limit": i.speech_limit,
             "can_move": n.has(flag::MOVE_CLIENT), "can_time": n.has(flag::TEMP_MUTE),
             "transmitting": self.voice.transmitting(), "receiving": self.voice.receiving().map(person),
             "over_secs": self.voice.over_secs(), "carrier": self.voice.carrier.on,
             "level": self.voice.level / 327.67, "buffered": self.voice.buffered() * 40,
             "ptt": self.ptt_enabled, "ptt_on": self.wires.ptt_on, "ptt_wired": self.wires.ptt.is_some(), "cos": self.cos_enabled,
-            "clients": n.clients.iter().map(person).collect::<Vec<_>>(), "count": n.count, "rooms": n.networks,
-            "connect": n.modes.0, "talk": n.modes.1,
-            "mutes": list(&n.mutes), "blocks": list(&n.blocks), "admins": list(&n.admins), "rights": list(&n.rights),
             "messages": self.chat.lines, "messages_on": self.cfg.server.messages_from_server,
-        })
+        });
+        if let (Value::Object(all), Value::Object(room)) = (&mut all, self.web_room()) {
+            all.extend(room);
+        }
+        all
     }
 
     fn save_settings(&mut self, changes: &Value, devices: &[String]) -> Result<(), String> {
@@ -309,7 +338,7 @@ mod tests {
         let code = include_str!("config.rs");
         for s in table().0.iter().flat_map(|g| &g.settings) {
             let k = s.key.as_str();
-            let short = ["In", "Out", "Enable"].iter().filter_map(|p| k.strip_prefix(p)).any(|k| code.contains(&format!("\"{k}\"")));
+            let short = ["In", "Out", "Enable", "ConnectSound", "Sound"].iter().filter_map(|p| k.strip_prefix(p)).any(|k| code.contains(&format!("\"{k}\"")));
             assert!(short || code.contains(&format!("\"{k}\"")), "{k}");
         }
     }

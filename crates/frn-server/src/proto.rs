@@ -294,17 +294,19 @@ pub fn parse_hello(line: &[u8], cfg: &Config) -> Result<Hello, Refusal> {
     }
     let vx = need!(get("VX", 20), "VX", "Client version");
     let email = need!(get("EA", 64), "EA", "Email");
+    // Clients on a backup server ask this way whether we are here; the rest
+    // of the line is empty then.
+    if email == b"@" {
+        return Err(Block(cfg.server_version.to_string(), "Wrong value of EA (Email) field".into()));
+    }
     let password = need!(get("PW", 100), "PW", "Password");
     let call = need!(get("ON", 50), "ON", "Callsign&OperatorName");
     let band = need!(get("BC", 36), "BC", "Band&Channel");
     let country = need!(get("NN", 64)
-        .or(Some(cfg.default_country.as_bytes()).filter(|v| !v.is_empty())), "NN", "Country");
+        .or(tag(&t, "NN").or(Some(cfg.default_country.as_bytes()).filter(|v| !v.is_empty())).map(|_| cfg.default_country.as_bytes())), "NN", "Country");
     let city = need!(get("CT", 64), "CT", "City&CityPart");
     let net = need!(get("NT", 32)
         .or(Some(cfg.default_network.as_bytes()).filter(|v| !v.is_empty())), "NT", "Network/room");
-    if email == b"@" {
-        return Err(Block(cfg.server_version.to_string(), "Wrong value of EA (Email) field".into()));
-    }
     let number = |v: &[u8]| std::str::from_utf8(v).ok()?.parse::<i64>().ok().filter(|n| *n >= 0);
     let Some(vx) = number(vx) else {
         let why = "Wrong value of ANSI VX [ClientVersion] field".into();
@@ -440,6 +442,13 @@ mod tests {
         ] {
             assert_eq!(filter_flags(c), s, "{c:x}");
         }
+    }
+    #[test]
+    fn asking_whether_we_are_here() {
+        let probe = "CT:<VX>2014004</VX><EA>@</EA><PW></PW><ON></ON><CL>2</CL><BC>PC Only</BC><DS></DS><NN></NN><CT></CT><NT></NT>";
+        assert!(matches!(parse_hello(probe.as_bytes(), &cfg()), Err(Refusal::Block(..))));
+        assert!(parse_hello(BASE.replace("Italy", "").as_bytes(), &cfg()).is_ok());
+        assert!(parse_hello(BASE.replace("<NN>Italy</NN>", "").as_bytes(), &cfg()).is_err());
     }
     #[test]
     fn hello_and_records() {

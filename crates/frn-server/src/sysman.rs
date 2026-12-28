@@ -50,6 +50,7 @@ pub struct ManagerHandle {
     pub cfg: ManagerConfig,
     pub up: bool,
     pub auth_enabled: bool,
+    charset: String,
     pub log_debug: Arc<AtomicI64>,
     tx: mpsc::UnboundedSender<ToManager>,
     task: tokio::task::JoinHandle<()>,
@@ -71,8 +72,9 @@ impl ManagerHandle {
     pub fn start(cfg: ManagerConfig, nets: Networks, cs: Charset, hub: mpsc::Sender<Event>, log: Arc<Logger>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let log_debug = Arc::new(AtomicI64::new(cfg.log_debug));
+        let charset = cs.name().to_owned();
         let link = Link { cfg: cfg.clone(), nets, cs, hub, log, rx, debug: log_debug.clone(), cut: false };
-        Self { up: false, auth_enabled: cfg.auth_enabled, cfg, log_debug, tx, task: tokio::spawn(link.run()) }
+        Self { up: false, charset, auth_enabled: cfg.auth_enabled, cfg, log_debug, tx, task: tokio::spawn(link.run()) }
     }
 }
 
@@ -186,8 +188,9 @@ impl Link {
     fn absorb(&mut self, m: ToManager) -> bool {
         match m {
             ToManager::Networks(n) => {
+                let new = self.nets != n;
                 self.nets = n;
-                true
+                new
             }
             ToManager::Credentials { email, password } => {
                 let old = (self.cfg.email.clone(), self.cfg.password.clone());
@@ -473,7 +476,7 @@ impl Hub {
                 continue;
             }
             let nets = self.manager_networks(c.index);
-            let m = match old.iter().position(|m| m.cfg == *c) {
+            let m = match old.iter().position(|m| m.cfg == *c && m.charset == cs.name()) {
                 Some(n) => {
                     let m = old.swap_remove(n);
                     m.send(ToManager::Networks(nets));

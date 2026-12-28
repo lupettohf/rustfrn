@@ -233,7 +233,7 @@ dialog .row { justify-content: flex-end; }
   .index a { display: none; }
 }
 @media (max-width: 48rem) {
-  .frame { grid-template-columns: minmax(0, 1fr); }
+  .frame { grid-template: auto 1fr / minmax(0, 1fr); }
   .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: .6rem .75rem; gap: .8rem; }
   .side:not(.open) .nav { display: none; }
   .menubutton { display: inline-flex; margin-left: auto; }

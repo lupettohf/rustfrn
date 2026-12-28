@@ -72,6 +72,6 @@ features and wiring: https://github.com/JigenDaisuke/KV4P-FRN-Gateway (GPL-3.0: 
 - [x] **Final commit + control check**
 
 ## 8. Recheck against the original goals
-- [ ] Every feature and setting of the original client and server is there, or named as missing
-- [ ] Bugs, missing pieces, leftovers
-- [ ] **Commit + control check**
+- [x] Every feature and setting of the original client and server is there, or named as missing
+- [x] Bugs, missing pieces, leftovers
+- [x] **Commit + control check**

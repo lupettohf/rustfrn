@@ -118,6 +118,8 @@ pub struct Gateway<H> {
     last_call: u64,
     /// The room entered by DTMF or on the page, if not the usual one.
     away: bool,
+    /// When the radio module was set up last.
+    configured: u64,
     learned: bool,
     light: Option<Light>,
 }
@@ -130,6 +132,8 @@ const MAX_CALLS: usize = 10;
 const PAUSE: u64 = 1000;
 /// How long the server has to be quiet after the longest transmission.
 const REST: u64 = 10_000;
+/// Next attempt with a radio module that did not work.
+const RETRY: u64 = 30_000;
 
 impl<H: Hardware> Gateway<H> {
     pub fn new(app: Arc<App>, events: Receiver<Event>, mut hw: H) -> Self {
@@ -161,6 +165,7 @@ impl<H: Hardware> Gateway<H> {
             sent_since: false,
             last_call: 0,
             away: false,
+            configured: 0,
             learned: false,
             light: None,
         }
@@ -267,11 +272,9 @@ impl<H: Hardware> Gateway<H> {
             Action::Settings(s) => {
                 self.stop_down();
                 self.s = *s;
-                let trouble = self.hw.configure(&self.s).err().unwrap_or_default();
-                self.hw.listen();
-                self.ready = trouble.is_empty();
-                self.app.status().radio_trouble = trouble;
-                self.away = false;
+                self.configure();
+                // Other settings than those of the account leave us in the room.
+                self.away = self.app.link.room() != self.s.text(Key::Room);
             }
             Action::Enter(room) => self.enter(&room),
             Action::Reconnect => self.app.link.reconnect(),
@@ -285,6 +288,14 @@ impl<H: Hardware> Gateway<H> {
                 self.stop_down();
             }
         }
+    }
+
+    fn configure(&mut self) {
+        let trouble = self.hw.configure(&self.s).err().unwrap_or_default();
+        self.hw.listen();
+        self.ready = trouble.is_empty();
+        self.app.status().radio_trouble = trouble;
+        self.configured = self.now;
     }
 
     fn enter(&mut self, room: &str) {
@@ -542,6 +553,10 @@ impl<H: Hardware> Gateway<H> {
     // ---- everything else
 
     fn housekeeping(&mut self) {
+        // The module may have answered too late, or its supply was too weak.
+        if !self.ready && self.now - self.configured >= RETRY {
+            self.configure();
+        }
         if self.down.is_some() || self.carrier.open {
             return;
         }
@@ -797,6 +812,26 @@ mod tests {
     fn a_server_cannot_get_around_the_limit() {
         let mut b = Bench::new(&[("limit_out", "10")]);
         assert!(flood(&mut b, 300) < 11_000);
+    }
+    #[test]
+    fn a_module_that_answers_late() {
+        let mut b = Bench::new(&[]);
+        b.radio.lock().unwrap().broken = true;
+        b.g.app.act(Action::Settings(Box::new(b.g.app.settings())));
+        b.run(1000);
+        assert!(!b.g.ready);
+        b.radio.lock().unwrap().broken = false;
+        b.run(RETRY as u32);
+        assert!(b.g.ready);
+    }
+    #[test]
+    fn other_settings_do_not_change_the_room() {
+        let mut b = Bench::new(&[("room", "Main")]);
+        b.g.app.act(Action::Enter("Italia".into()));
+        b.run(BLOCK_MS);
+        b.g.app.change(|s| s.change(&[("volume".into(), "5".into())])).unwrap();
+        b.run(BLOCK_MS);
+        assert!(b.g.away);
     }
     #[test]
     fn stop_means_stop() {

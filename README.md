@@ -15,11 +15,35 @@ are written to `target/release/`.
 `debug` prints the log to the terminal, `run` writes it to the log file, `daemon` goes to the
 background. `help` lists all commands. Both programs also have `reload`: it reads the
 configuration files again and applies them without a restart; if anything in them is invalid,
-nothing changes.
+nothing changes. Without the command channel (`CommandEnabled=No`) it finds the program through its
+PID file, and the result is in the log.
 
 Relative paths of the server count from the program's folder if the configuration file is there
 too, like in the original, otherwise from the current folder. `DataDir` moves only the `*.dat`
 files.
+
+## Differences from the originals
+
+Everything in the shipped configuration files is understood. These settings have no effect:
+
+- server: `CommandPreferIPv4`. `ConnectScript` is accepted but never run, as in the original.
+- client: `LogCache`, `ReInitAudioEngine` (the sound device is opened again whenever it fails),
+  `ProxyCharsetName` and other undocumented switches for diagnosis. `LoopDetection*`, `RxDelay`,
+  `TxDelay`, `ExtKeep*`, `SkipShortTime`, `TempDir`, `ThreadPriority` and `LogKeepalive` do nothing
+  in the original either.
+
+What behaves differently on purpose:
+
+- Passwords are masked in the log, and new files can be read only by their owner and group.
+- Changed settings and `intflags.cfg` take effect without disconnecting anybody where possible.
+- The client has its own built-in service sounds. Sounds of your own work as before.
+- The client gives up receiving after 10 seconds without the server's end marker, and the
+  transmitter has a longest time (`PttMaxTime`).
+- Errors of the originals are not repeated: `adminsfilename`, `managers` and `disconnectmanaddr` do
+  what the help says, a file with one bad line does not stop the server, and an old PID file does
+  not prevent the start.
+- Not supported: `getvar`, `setvar`, `vars` and `showcmds` of the client, and server names with
+  letters outside ASCII (write them in their `xn--` form).
 
 ## Web interface
 
@@ -114,7 +138,7 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8024/api/v1/clients
 | `status` | uptime, visible rooms, connection | yes |
 | `clients` | who is there, without e-mail and IP address | yes |
 | `chat` | read and send messages | no |
-| `moderate` | mute, block, admins, notice; shows e-mail and IP addresses | no |
+| `moderate` | mute, block, move, admins, access list, notice; shows client IDs and what else the program knows, on the server also e-mail and IP addresses | no |
 | `control` | connections, transmitter, log (can contain e-mail and IP addresses), reload | no |
 | `settings` | read and change settings and rooms | no |
 

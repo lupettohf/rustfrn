@@ -21,6 +21,8 @@ use std::{
 const RX_GAP: Duration = Duration::from_secs(10);
 const MAX_JOBS: usize = 50;
 /// After `PttMaxTime` the server must be quiet for this long.
+/// No answer to a request for this long while the server is idle: refused.
+const REFUSED: Duration = Duration::from_millis(1500);
 const PTT_REST: Duration = Duration::from_secs(10);
 
 /// Decides from the raw wire state when a carrier begins and ends.
@@ -29,7 +31,8 @@ pub struct Carrier {
     raw_on: Option<Instant>,
     raw_off: Option<Instant>,
     first: bool,
-    /// False until the wire has been off once, after an over from the server.
+    /// False after a refusal until the wire has been off once: a squelch that
+    /// stays open must not ask again and again.
     armed: bool,
     ignore_until: Instant,
 }
@@ -118,6 +121,8 @@ pub struct Voice {
     tx: Option<Tx>,
     /// Sound to play once the radio user stops talking to nobody.
     on_release: Option<Sound>,
+    /// The carrier was there when a transmission was refused or cut off.
+    refused: bool,
     retry_at: Option<Instant>,
     rx: Option<Rx>,
     play: Option<Play>,
@@ -145,6 +150,7 @@ impl Voice {
             history: VecDeque::new(),
             tx: None,
             on_release: None,
+            refused: false,
             retry_at: None,
             rx: None,
             play: None,
@@ -308,6 +314,17 @@ impl Core {
         if self.cfg.system.log.carrier {
             self.log.log("Carrier ON");
         }
+        // Keyed again before everything was sent: the transmission goes on.
+        let v = &mut self.voice;
+        if let Some(t) = v.tx.as_mut().filter(|t| t.ending) {
+            t.ending = false;
+            let chain = &mut t.chain;
+            t.queue.extend(v.history.drain(..).map(|mut b| {
+                chain.run(&mut b);
+                b
+            }));
+            return;
+        }
         if self.net.online() {
             self.request_tx();
         } else {
@@ -427,6 +444,14 @@ impl Core {
         }
     }
 
+    /// Who lets go while others speak may key again right after them.
+    fn watch_refused(&mut self) {
+        let vox = self.wires.cos.as_ref().is_some_and(|w| w.vox().is_some());
+        if self.voice.refused && self.voice.play.is_some() && !vox && !self.raw_cos(0.0) {
+            self.voice.refused = false;
+        }
+    }
+
     fn tx_finished(&mut self) {
         let Some(t) = self.voice.tx.take() else { return };
         self.send(b"RX0\r\n".to_vec());
@@ -464,6 +489,7 @@ impl Core {
         }
         self.tx_closed(t);
         if self.voice.carrier.on {
+            self.voice.refused = true;
             self.voice.on_release = Some(sound);
         } else {
             self.queue_sound(sound);
@@ -478,7 +504,16 @@ impl Core {
         if self.voice.tx.as_ref().is_some_and(|t| t.approved) {
             self.tx_broken("TX have been aborted by server", Sound::Reject);
             self.send(b"RX0\r\n".to_vec());
+        } else if self.voice.tx.as_ref().is_some_and(|t| t.started.elapsed() > REFUSED) {
+            // An approval comes at once, while the server says every half
+            // second that nobody is speaking.
+            self.tx_broken("TX is rejected", Sound::Reject);
+            self.ask_again();
         }
+    }
+
+    fn ask_again(&mut self) {
+        self.voice.retry_at = self.cfg.radio.retry_on_reject.map(|ms| Instant::now() + Duration::from_millis(ms));
     }
 
     /// The connection is gone.
@@ -500,7 +535,7 @@ impl Core {
             }
             self.tx_broken(text, Sound::Reject);
             self.voice.on_release = None;
-            self.voice.retry_at = self.cfg.radio.retry_on_reject.map(|ms| Instant::now() + Duration::from_millis(ms));
+            self.ask_again();
             let reject = self.clip(Sound::Reject, None);
             self.voice.jobs.clear();
             self.voice.jobs.extend(reject);
@@ -755,9 +790,6 @@ impl Core {
         }
         self.rx_finished();
         self.audio.send(Cmd::Abort);
-        if let Some(p) = &mut self.voice.play {
-            p.had_voice = false;
-        }
         self.play_ended();
         true
     }
@@ -768,7 +800,8 @@ impl Core {
         let now = Instant::now();
         self.voice.history.clear();
         self.voice.on_release = None;
-        self.voice.carrier.reset(now, self.cfg.radio.settling, !p.had_voice);
+        self.voice.carrier.reset(now, self.cfg.radio.settling, !(p.had_voice && self.voice.refused));
+        self.voice.refused = false;
         if self.voice.rx.is_some() {
             // Somebody began to speak while the last sound was fading out.
             self.start_play(VecDeque::new());
@@ -840,6 +873,7 @@ impl Core {
     pub fn voice_tick(&mut self, now: Instant) {
         self.limit_ptt(now);
         self.watch_audio(now);
+        self.watch_refused();
         self.tx_tick(now);
         if self.voice.rx.as_ref().is_some_and(|r| r.last.elapsed() > RX_GAP) {
             self.poke();
@@ -858,6 +892,10 @@ impl Core {
             }
         }
         let retry = self.voice.retry_at.is_some_and(|t| now >= t);
+        if retry {
+            // Playing has reset the carrier; it may be found again now.
+            self.voice.carrier.armed = true;
+        }
         if self.net.online() && self.voice.carrier.on && (retry || self.voice.on_release == Some(Sound::NoConnection)) {
             self.request_tx();
         }

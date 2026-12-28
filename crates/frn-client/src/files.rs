@@ -1,6 +1,7 @@
 //! Scripts, recordings and the small data files of the client.
 use crate::{config::{Config, Recorder as RecorderConfig}, dsp::{to_i16, Block}, lists::Person};
 use frn_common::{fsutil::write_atomic, log::Logger};
+use std::os::unix::process::CommandExt;
 use std::{
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     sync::atomic::{AtomicUsize, Ordering},
@@ -44,7 +45,18 @@ pub fn exec(log: &Arc<Logger>, show: bool, script: &Path, args: &[String], done:
         log.error(&format!("EXEC: {MAX_SCRIPTS} scripts are running already, not started: {}", script.display()));
         return;
     };
-    let child = Command::new(script)
+    let mut command = Command::new(script);
+    // Our threads block signals, which would go on in the script.
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let child = command
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

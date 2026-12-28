@@ -111,7 +111,8 @@ pub fn no_manager_warning(i: usize, room: &str) -> String {
 struct Listeners {
     tasks: Vec<(String, JoinHandle<()>)>,
     /// Addresses that could not be bound yet: command channel or not.
-    failed: Vec<(bool, std::net::IpAddr, u16)>,
+    /// With the last error, which is logged once.
+    failed: Vec<(bool, std::net::IpAddr, u16, String)>,
     retry: Instant,
 }
 
@@ -123,17 +124,17 @@ impl Listeners {
                 IpVersion::Both => vec![local_ip(IpVersion::V6), local_ip(IpVersion::V4)],
                 v => vec![local_ip(v)],
             };
-            l.failed.extend(ips.into_iter().map(|ip| (true, ip, cfg.command_port)));
+            l.failed.extend(ips.into_iter().map(|ip| (true, ip, cfg.command_port, String::new())));
         }
         for (port, v) in &cfg.listen {
-            l.failed.extend(conn::wildcards(*v).into_iter().map(|ip| (false, ip, *port)));
+            l.failed.extend(conn::wildcards(*v).into_iter().map(|ip| (false, ip, *port, String::new())));
         }
         l.attempt(cfg, tx, limits, log);
         l
     }
     fn attempt(&mut self, cfg: &Config, tx: &mpsc::Sender<Event>, limits: &Arc<Limits>, log: &Arc<Logger>) {
         self.retry = Instant::now() + Duration::from_secs(10);
-        for (command, ip, port) in std::mem::take(&mut self.failed) {
+        for (command, ip, port, last) in std::mem::take(&mut self.failed) {
             let name = format!(
                 "{}: {}",
                 if command { "Command" } else { "Client" },
@@ -150,8 +151,11 @@ impl Listeners {
                     self.tasks.push((name, t));
                 }
                 Err(e) => {
-                    log.error(&format!("Listening: {name}: Bind: {e}"));
-                    self.failed.push((command, ip, port));
+                    let e = e.to_string();
+                    if e != last {
+                        log.error(&format!("Listening: {name}: Bind: {e}"));
+                    }
+                    self.failed.push((command, ip, port, e));
                 }
             }
         }
@@ -177,13 +181,13 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
             log.log(&no_manager_warning(i, &r.name));
         }
     }
-    let reopen = cfg.reopen_signal;
+    let (reopen, reload) = (cfg.reopen_signal, cfg.reload_signal());
     let mut hub = Hub::new(Arc::new(cfg), log.clone(), limits.clone());
     hub.load_all(rooms);
     hub.sync_managers(&tx);
     let mut listeners = Listeners::open(&hub.cfg, &tx, &limits, &log);
     let mut web = frn_web::start(&hub.cfg.web, Arc::new(WebApp(tx.clone())), log.clone());
-    spawn_signals(&tx, reopen);
+    spawn_signals(&tx, reopen, reload);
     let mut clock = tokio::time::interval(Duration::from_millis(100));
     let mut next = Instant::now() + TICK;
     let reason = loop {
@@ -238,7 +242,7 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
     log.log(&format!("Aborted: [{reason}]"));
 }
 
-fn spawn_signals(tx: &mpsc::Sender<Event>, reopen: i32) {
+fn spawn_signals(tx: &mpsc::Sender<Event>, reopen: i32, reload: i32) {
     let watch = |kind: SignalKind, make: fn() -> Event| {
         let tx = tx.clone();
         if let Ok(mut s) = signal(kind) {
@@ -254,5 +258,6 @@ fn spawn_signals(tx: &mpsc::Sender<Event>, reopen: i32) {
     watch(SignalKind::terminate(), || Event::Stop("SIGTERM"));
     watch(SignalKind::interrupt(), || Event::Stop("SIGINT"));
     watch(SignalKind::from_raw(reopen), || Event::ReopenLog);
+    watch(SignalKind::from_raw(reload), || Event::Reload);
 }
 

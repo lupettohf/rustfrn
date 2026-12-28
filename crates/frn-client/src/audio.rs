@@ -468,7 +468,9 @@ impl<F: Fn(Event) -> bool> Worker<F> {
         if c.pcm.state() == State::Prepared {
             let _ = c.pcm.start();
         }
-        while c.pcm.state() == State::Running && c.pcm.delay().is_ok_and(|n| n > 0) {
+        // A negative correction ends that much earlier.
+        let early = (-self.cfg.out_delay).max(0) * i64::from(self.cfg.output.rate) / 1000;
+        while c.pcm.state() == State::Running && c.pcm.delay().is_ok_and(|n| n > early) {
             if Instant::now() > limit {
                 (self.emit)(Event::Dead);
                 break;

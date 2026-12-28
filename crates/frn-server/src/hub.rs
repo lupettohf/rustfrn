@@ -557,8 +557,13 @@ impl Hub {
                 let _ = reply.send(self.command(&req));
             }
             Event::ReopenLog => {
-                self.log.log("Reopen log file");
+                if self.cfg.log_reopen {
+                    self.log.log("Reopen log file");
+                }
                 self.log.reopen();
+            }
+            Event::Reload => {
+                let _ = self.reload_and_log();
             }
             Event::Manager(i, e) => self.manager_event(i, e),
             Event::Call(f) => f(self),
@@ -1205,7 +1210,7 @@ impl Hub {
 
     pub fn save_changes(&mut self, now: bool) {
         // Files that could not be written are tried again.
-        self.unsaved |= self.saver.failed();
+        self.unsaved |= self.saver.failed(now);
         if self.unsaved == 0 || !now && (self.save_at > Instant::now() || self.saver.busy()) {
             return;
         }

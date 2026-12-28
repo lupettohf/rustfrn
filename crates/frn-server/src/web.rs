@@ -223,20 +223,20 @@ impl Hub {
             "chat" => return Ok(json!({ "messages": self.chat.of(&room) })),
             "say" => self.owner_message(i, text(a, "text")?),
             "mute" => {
-                let id = client_id(a)?;
+                let (id, on, secs) = (client_id(a)?, on()?, secs(a)?);
                 // A new time replaces the old one.
                 self.set_mute(&room, &id, false, None, &by);
-                if on()? {
-                    self.set_mute(&room, &id, true, secs(a)?, &by);
+                if on {
+                    self.set_mute(&room, &id, true, secs, &by);
                 }
             }
             "block" => {
-                let id = client_id(a)?;
+                let (id, on, secs) = (client_id(a)?, on()?, secs(a)?);
                 self.set_block(&room, &id, false, None, &by);
-                if on()? {
-                    self.set_block(&room, &id, true, secs(a)?, &by);
+                if on {
+                    self.set_block(&room, &id, true, secs, &by);
                 }
-                if on()? && !self.is_blocked(&room, &id) {
+                if on && !self.is_blocked(&room, &id) {
                     return Err("Owners cannot be blocked.".into());
                 }
             }
@@ -397,7 +397,11 @@ impl Hub {
         if let Some(w) = new.warnings.iter().find(|w| w.starts_with("ERROR") && !self.cfg.warnings.contains(w)) {
             return Err(w.trim_start_matches("ERROR: ").into());
         }
-        crate::cli::load_rooms(&new)?;
+        let (rooms, _) = crate::cli::load_rooms(&new)?;
+        let first = &new.default_network;
+        if *first != self.cfg.default_network && !first.is_empty() && !rooms.iter().any(|r| r.name == *first) {
+            return Err("There is no such room.".into());
+        }
         let old = std::fs::read(&path).map_err(|e| e.to_string())?;
         ini.save(&path).map_err(|e| format!("{} could not be saved: {e}", path.display()))?;
         let notes = self.reload_or_restore(&path, &old)?;
@@ -478,10 +482,10 @@ impl Hub {
     fn save_switch(&mut self, a: &Value) -> Answer {
         let who = client_id(&json!({ "id": a["who"] }))?;
         let room = a["room"].as_str().unwrap_or("*");
-        if room != "*" && self.find_room(room).is_none() {
+        let flags = a["flags"].as_str().unwrap_or("").trim();
+        if room != "*" && !flags.is_empty() && self.find_room(room).is_none() {
             return Err("There is no such room.".into());
         }
-        let flags = a["flags"].as_str().unwrap_or("").trim();
         let plain = flags.chars().all(|c| c.is_ascii_alphanumeric() || "!, ".contains(c));
         if !plain || !flags.is_empty() && intflags::parse_flags(flags).is_none() {
             return Err("Unknown switch.".into());

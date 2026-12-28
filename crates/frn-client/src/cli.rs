@@ -374,6 +374,13 @@ fn offline(cmd: &str, a: &[String], cfg: &Config, width: usize) -> Option<Outcom
             Outcome::Exit(0)
         }
         "reopenlog" => signal(s.reopen_signal).map_or_else(|e| e, |_| Outcome::Exit(0)),
+        "reload" if !cfg.command.enabled => signal(s.reload_signal()).map_or_else(
+            |e| e,
+            |_| {
+                println!("The client reads its configuration again. The result is in the log: {}", s.log_file.display());
+                Outcome::Exit(0)
+            },
+        ),
         "stop" => match signal(libc::SIGTERM) {
             Err(e) => e,
             Ok(pid) => {

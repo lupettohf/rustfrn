@@ -1,7 +1,7 @@
 # See frn_web::settings for the format.
 = Account
 [Auth]
-~EMailAddress | text | | E-mail address |
+~EMailAddress | email | | E-mail address |
 ~Password | secret | | Password | Sent by the system manager by e-mail.
 ~DynamicPassword | secret | | Dynamic password | Only if a server asks for one.
 ~Callsign | text | | Callsign |
@@ -32,7 +32,7 @@ ConnectOnStart | bool | Yes | Connect when the program starts |
 
 = Protocol
 ~ProtoMessagesFromServer | bool | No | Receive text messages |
-~ProtoListFormat | choice DIFF,DIFFERENCE,3=Changes only / FULL,1=Always the whole list | FULL | Client list |
+~ProtoListFormat | choice NONE,NOLIST,COUNT,FULL,0,1,2=Do not receive / DIFFERENCE,DIFF,3=Receive | NONE | List of the people in the room | Needed to see and moderate them here.
 ~ProtoSpeakerInfo | bool | No | Details of the speaker |
 ~ProtoShortFrames | bool | No | Short audio frames | Less delay if the server supports them.
 ~ProtoClientVersion | bool | Yes | Tell the server this program's version |
@@ -53,6 +53,7 @@ ConnectOnStart | bool | Yes | Connect when the program starts |
 ~PreferIPv4 | bool | Yes | Prefer IPv4 |
 ~OnlyPrefered | bool | No | Use only the preferred version |
 [Manager]
+DynamicPasswordMode | choice YES,SOFT=When a server asks / NO=Never | YES | Request a dynamic password |
 ManagerAddress | text | sysman.lpd-net.ru | System manager | For registering and dynamic passwords.
 ManagerPort | port | 10025 | System manager port |
 
@@ -60,7 +61,7 @@ ManagerPort | port | 10025 | System manager port |
 [Message]
 PrivateAutoResponse | text | | Answer | Empty: none.
 LoopProtection | bool | Yes | Answer the same message only once |
-LoopProtectionTime | time | 60 | Within |
+LoopProtectionTime | time 10..86400 | 60 | Within |
 !MessageHookScript | text | | Script: message received |
 
 = Radio
@@ -82,6 +83,7 @@ LoopProtectionTime | time | 60 | Within |
 ~ResetCosDetectorOnTxReject | bool | No | Ask again after a refusal |
 ~ResetCosDetectorOnTxRejectDelay | int 100..60000 ms | 500 | Ask again after |
 ~RxCarrierDetection | bool | No | Let the radio interrupt the server |
+~!IdNoSoundListFileName | text | | File: client IDs that are not played |
 
 = DTMF
 [Audio]
@@ -123,6 +125,7 @@ LoopProtectionTime | time | 60 | Within |
 ~OutHpfEnabled | bool | No | High-pass filter |
 ~OutHpfFreq | int 300..500 Hz | 300 | High-pass frequency |
 ~OutHpfOrder | int 5..40 | 40 | High-pass order |
+~OutDelayConst | int -1000..1000 ms | 0 | Correction of the end of sound | If the transmitter switches off too early or too late.
 ~OutBufferLimitTime | int 400..3000 ms | 1200 | Most sound waiting |
 ~GsmPassMode | bool | No | Pass sound on without processing |
 
@@ -136,35 +139,64 @@ EnableReject | bool | Yes | Transmission refused |
 EnableError | bool | Yes | Error |
 EnableConnect | bool | No | Connected |
 EnableDisconnect | bool | No | Disconnected |
-EnableRadioBOT | bool | No | Beginning of an own transmission |
-EnableServerBOT | bool | No | Beginning of a received transmission |
-EnableServerEOT | bool | No | End of a received transmission |
+EnableRadioBOT | bool | No | Beginning of a received transmission |
+EnableServerBOT | bool | No | Beginning of an own transmission |
+EnableServerEOT | bool | No | End of an own transmission |
 ReaderGainK | num 0.01..100 | 1 | Loudness |
+RogerSoundCfgEnabled | bool | No | Own roger sounds for single stations | From the list named below.
+ConnectSoundCfgEnabled | bool | No | Own sounds for single rooms and servers | From the list named below.
+!RogerSoundCfgFileName | text | rogersounds.cfg | List: roger sounds |
+!ConnectSoundCfgFileName | text | connsounds.cfg | List: connect sounds |
+!SoundCourtesy | text | | File: after own transmissions |
+!SoundCourtesyEmptyNet | text | | File: the same in an empty room |
+!SoundRoger | text | | File: after others have spoken |
+!SoundNoConnection | text | | File: no connection |
+!SoundReject | text | | File: transmission refused |
+!SoundError | text | | File: error |
+!SoundConnect | text | | File: connected |
+!SoundDisconnect | text | | File: disconnected |
+!SoundRadioBOT | text | | File: beginning of a received transmission |
+!SoundServerBOT | text | | File: beginning of an own transmission |
+!SoundServerEOT | text | | File: end of an own transmission |
+!ConnectSoundExtEnabled | bool | No | Sound at connecting from a script |
+!ConnectSoundExtScript | text | | Script: sound at connecting |
+!ConnectSoundExtDir | text | | Folder for this script |
 
 = Time signal
 [Hours]
 Enabled | bool | No | Time signal |
 Interval | int 2..1440 min | 60 | Every |
-TimeRange | text | | Only between | For example 0800-2200
+TimeRange | hours | | Only between | For example 0800-2200
 Correction | int -86400..86400 s | 0 | Clock correction |
 GuardTime | int 60..300 s | 120 | No announcements before it for |
+Debug | bool | No | Every minute, for testing |
 !Dir | text | hours | Folder |
+!ExtEnabled | bool | No | Sound from a script |
+!ExtScript | text | | Script: makes the sound |
+!ExtDir | text | | Folder for this script |
+!ExtTempDir | text | | Folder for its temporary files |
 
 = Announcements
 [Informer]
 Enabled | bool | No | Announcements |
-Interval | time | 900 | Every |
+Interval | time 20..7200 | 900 | Every |
 Mode | choice SEQUENCE,0=In turn / RANDOM,1=At random | SEQUENCE | Order |
 SilenceEnabled | bool | No | Also when it is quiet |
-SilenceInterval | time | 300 | Quiet for |
-TimeRange | text | | Only between | For example 0800-2200
+SilenceInterval | time 20..7200 | 300 | Quiet for |
+SilenceTime | int 100..5000 ms | 2000 | Pause before the announcement |
+TimeRange | hours | | Only between | For example 0800-2200
 !Dir | text | informer | Folder |
+!ExtEnabled | bool | No | Sound from a script |
+!ExtScript | text | | Script: makes the sound |
+!ExtDir | text | | Folder for this script |
+!ExtTempDir | text | | Folder for its temporary files |
 
 = Recorder
 [Recorder]
 Enabled | bool | No | Recorder |
 Direction | choice BOTH,0=Both / SERVER,1=From the server / RADIO,2=From the radio | BOTH | What |
 FileNameFormat | choice LONG,0=Long / SHORT,1=Short | LONG | File names |
+SubdirMode | choice Y-M-D,Y_M_D,YYYY-MM-DD,YYYY_MM_DD=Year/month/day / YM-D,YM_D,YYYYMM-DD,YYYYMM_DD=Year and month/day / Y-MD,Y_MD,YYYY-MMDD,YYYY_MMDD=Year/month and day / YMD,YYYYMMDD=One for each day / NONE,NO=None | Y-M-D | Folders |
 MaxRecordTime | int 60..86400 s | 3600 | Longest recording |
 !Dir | text | recorder | Folder |
 !Script | text | | Script: recording finished |
@@ -172,6 +204,7 @@ MaxRecordTime | int 60..86400 s | 3600 | Longest recording |
 = Logging
 [System]
 LogClientList | choice NONE,OFF,NO,0=Nothing / NUMBER,1,YES,Y,ON=Number / FULL,2=Full / ID,3=Full with IDs | NUMBER | Client list |
+LogClientListDelimiter | text | ; | Separator in the client list |
 LogCarrier | bool | Yes | Signals of the receiver |
 LogRxLong | bool | Yes | Senders with all details |
 LogTx | bool | Yes | Own transmissions |
@@ -200,8 +233,13 @@ LogChannelCommands | bool | No | Commands from the command line |
 !AudioNotFoundScript | text | | Script: sound card is missing |
 [Sounds]
 !SoundsDir | text | sounds | Folder of the signals |
+[System]
+!WriteDir | text | | Folder for data files |
+!LogFile | text | frnclient.log | Log file | From the next start.
+!PidFile | text | frnclient.pid | PID file | From the next start.
 [Command]
 !CommandEnabled | bool | No | Command channel | For the command line; it has no password, but is only reachable from this machine.
 !CommandPort | port | 10022 | Command channel port |
+!CommandIPVersion | choice 46,64=IPv4 and IPv6 / 4=IPv4 only / 6=IPv6 only | 46 | Command channel: IP version |
 !AmplitudeEnabled | bool | No | Amplitude port |
 !AmplitudePort | port | 10020 | Amplitude port number |

@@ -64,10 +64,10 @@ impl Saver {
     pub fn busy(&self) -> bool {
         self.state.waiting.load(Relaxed) > 20
     }
-    /// The files whose saving failed a while ago.
-    pub fn failed(&self) -> u8 {
+    /// The files whose saving failed a while ago, or at all.
+    pub fn failed(&self, all: bool) -> u8 {
         let mut f = self.state.failed.lock().unwrap_or_else(|e| e.into_inner());
-        if f.1.is_some_and(|t| t <= Instant::now()) { std::mem::take(&mut *f).0 } else { 0 }
+        if f.1.is_some_and(|t| all || t <= Instant::now()) { std::mem::take(&mut *f).0 } else { 0 }
     }
     pub fn push(&self, j: Job) {
         if let Some(tx) = &self.tx {

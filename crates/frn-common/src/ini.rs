@@ -5,6 +5,9 @@ use std::path::Path;
 pub struct Ini {
     lines: Vec<String>,
     crlf: bool,
+    /// The file is not in UTF-8: each character stands for one byte, and is
+    /// written back as that byte.
+    bytes: bool,
 }
 
 fn section_name(line: &str) -> Option<&str> {
@@ -30,15 +33,16 @@ fn same(a: &str, b: &str) -> bool {
 impl Ini {
     pub fn parse(text: &str) -> Self {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        Self { crlf: text.contains("\r\n"), lines: text.lines().map(str::to_owned).collect() }
+        Self { crlf: text.contains("\r\n"), bytes: false, lines: text.lines().map(str::to_owned).collect() }
     }
 
     pub fn load(path: &Path) -> std::io::Result<Self> {
         let bytes = std::fs::read(path)?;
         // Like the original, fall back to one character per byte.
-        Ok(Self::parse(&String::from_utf8(bytes).unwrap_or_else(|e| {
-            e.as_bytes().iter().map(|&b| b as char).collect()
-        })))
+        Ok(match String::from_utf8(bytes) {
+            Ok(t) => Self::parse(&t),
+            Err(e) => Self { bytes: true, ..Self::parse(&e.as_bytes().iter().map(|&b| b as char).collect::<String>()) },
+        })
     }
 
     pub fn to_text(&self) -> String {
@@ -48,7 +52,13 @@ impl Ini {
 
     /// Writes through a temporary file so a crash cannot truncate the config.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        crate::fsutil::write_atomic(path, self.to_text().as_bytes())
+        let text = self.to_text();
+        if !self.bytes {
+            return crate::fsutil::write_atomic(path, text.as_bytes());
+        }
+        let bytes: Result<Vec<u8>, _> = text.chars().map(u8::try_from).collect();
+        let e = "the file is not in UTF-8 and cannot take this text; convert it to UTF-8 first";
+        crate::fsutil::write_atomic(path, &bytes.map_err(|_| std::io::Error::other(e))?)
     }
 
     fn entries<'a, 's>(
@@ -162,5 +172,18 @@ mod tests {
         assert!(i.set("Server", "A=1\nB", "1").is_err());
         assert!(i.set("Ser]ver", "A", "1").is_err());
         assert_eq!(i.to_text(), T);
+    }
+
+    #[test]
+    fn other_charsets_stay_as_they_are() {
+        let p = std::env::temp_dir().join(format!("ini-{}", std::process::id()));
+        std::fs::write(&p, b"# \xd0\xee\xf1\r\n[A]\r\nCity=\xd0\xee\r\nX=1\r\n").unwrap();
+        let mut i = Ini::load(&p).unwrap();
+        i.set("A", "X", "2").unwrap();
+        i.save(&p).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"# \xd0\xee\xf1\r\n[A]\r\nCity=\xd0\xee\r\nX=2\r\n");
+        i.set("A", "X", "\u{20ac}").unwrap();
+        assert!(i.save(&p).is_err());
+        std::fs::remove_file(&p).unwrap();
     }
 }

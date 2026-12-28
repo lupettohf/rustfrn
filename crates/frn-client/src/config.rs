@@ -417,10 +417,10 @@ impl R<'_> {
         v.filter(|v| *v > 0.0 && v.is_finite()).unwrap_or(1.0).clamp(min, 100.0)
     }
     fn path(&self, k: &str) -> Option<PathBuf> {
-        self.get(k).map(|v| tidy(&self.base.join(v)))
+        self.get(k).map(|v| tidy(&self.base.join(v.replace('\\', "/"))))
     }
     fn dir(&self, k: &str, d: &str) -> PathBuf {
-        tidy(&self.base.join(self.get(k).unwrap_or(d)))
+        self.path(k).unwrap_or_else(|| tidy(&self.base.join(d)))
     }
     fn ext(&self, prefix: &str, dir: &Path, write_dir: &Path) -> Option<Ext> {
         let k = |s: &str| format!("{prefix}{s}");
@@ -689,6 +689,11 @@ impl Command {
 }
 
 impl System {
+    /// `reload` uses the other one of the two signals.
+    pub fn reload_signal(&self) -> i32 {
+        if self.reopen_signal == libc::SIGUSR1 { libc::SIGUSR2 } else { libc::SIGUSR1 }
+    }
+
     fn read(r: &R, cwd: &Path, write_dir: PathBuf) -> Result<Self, String> {
         let log = |k: &str, d: bool| r.bool(k, d);
         let charset = match r.get("CharsetName") {

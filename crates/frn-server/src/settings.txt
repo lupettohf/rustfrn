@@ -3,7 +3,7 @@
 [Server]
 PresentServerAddress | text | | Public address | Host name or IP address.
 ~PresentServerPort | port | 10024 | Public port |
-ServerOwnerEMail | text | | Owner e-mail | Whoever logs in with this address owns the server.
+ServerOwnerEMail | email | | Owner e-mail | Whoever logs in with this address owns the server.
 ServerOwnerPassword | secret | | Owner password | Without it and without a system manager, the e-mail address alone makes somebody the owner.
 ServerCharsetName | text | BIN | Character set | For clients without Unicode, for example WINDOWS-1252. BIN passes text on unchanged.
 DefaultCountry | text | | Default country | For clients that do not name one.
@@ -17,7 +17,7 @@ BackupServerAddress | text | | Address |
 BackupServerPort | port | | Port |
 
 = Connections
-~ListenServerPorts | text | | Ports to listen on | Separated by blanks; /4 or /6 limits a port to one IP version: 10024 10026/4. Empty: the public port.
+~ListenServerPorts | ports | | Ports to listen on | Separated by blanks; /4 or /6 limits a port to one IP version: 10024 10026/4. Empty: the public port.
 ~IPVersion | choice 46,64=IPv4 and IPv6 / 4=IPv4 only / 6=IPv6 only | 46 | IP version |
 ~MaxWaitConnections | int 2..1000 | 5 | Waiting connections |
 MaxTotalConnections | int 1..1000000 | 1000 | Connections in total |
@@ -31,7 +31,7 @@ DisableDUPL | bool | No | Answer second logins with “blocked” | Instead of �
 UniqCallsign | bool | No | Callsigns must be unique in a room |
 
 = Speech | Rooms can have their own values.
-MaxSpeechTime | time | 300 | Longest over |
+MaxSpeechTime | time 10..1800 | 300 | Longest over |
 SpeechLimit | bool | Yes | Tell clients the longest over |
 SpeechPause | int 0..10000 ms | 0 | Pause between overs |
 QuarantineTime | int 0..4000 ms | 0 | Pause for the last speaker | Gives others a chance to answer.
@@ -56,15 +56,31 @@ NetChangeInfo | bool | Yes | Tell clients when they are moved |
 ~ManagerEnabled | bool | No | Manager 1 |
 ~ManagerAddress | text | sysman.lpd-net.ru | Address |
 ~ManagerPort | port | 10025 | Port |
-~ManagerAuthEMail | text | | E-mail | Empty: the owner of the server.
+~ManagerAuthEMail | email | | E-mail | Empty: the owner of the server.
 ~ManagerAuthPassword | secret | | Password |
-~ManagerReconnectInterval | time | 60 | Reconnect after |
+~ManagerReconnectInterval | time 1..3600 | 60 | Reconnect after |
+~ManagerConnectTimeout | int 1..30 s | 10 | Time to connect |
+~ManagerActivityTimeout | int 1..30 s | 8 | Silence before reconnecting |
+~ManagerPreferIPv4 | bool | Yes | Prefer IPv4 |
 ~ManagerLogErrors | bool | Yes | Log errors |
+~ManagerLogDebug | int 0..9 | 0 | Log the connection in detail | 0: no.
 [Manager1]
 ~ManagerEnabled | bool | No | Manager 2 |
 ~ManagerAddress | text | sysman.lpd-net.ru | Address |
 ~ManagerPort | port | 10025 | Port |
-~ManagerAuthEMail | text | | E-mail |
+~ManagerAuthEMail | email | | E-mail |
+~ManagerAuthPassword | secret | | Password |
+[Manager2]
+~ManagerEnabled | bool | No | Manager 3 |
+~ManagerAddress | text | sysman.lpd-net.ru | Address |
+~ManagerPort | port | 10025 | Port |
+~ManagerAuthEMail | email | | E-mail |
+~ManagerAuthPassword | secret | | Password |
+[Manager3]
+~ManagerEnabled | bool | No | Manager 4 |
+~ManagerAddress | text | sysman.lpd-net.ru | Address |
+~ManagerPort | port | 10025 | Port |
+~ManagerAuthEMail | email | | E-mail |
 ~ManagerAuthPassword | secret | | Password |
 
 = Logging
@@ -84,6 +100,9 @@ LogAdmin | bool | Yes | Actions of admins and owners |
 !NetworksFileName | text | networks.cfg | Rooms |
 !IntFlagsFileName | text | intflags.cfg | Client switches |
 !SystemCharsetName | text | | System character set |
+!LogFile | text | frnserver.log | Log file | From the next start.
+!PidFile | text | frnserver.pid | PID file | From the next start.
 [Command]
 ~!CommandEnabled | bool | No | Command channel | For the command line; it has no password, but is only reachable from this machine.
 ~!CommandPort | port | 10023 | Command channel port |
+~!CommandIPVersion | choice 4=IPv4 only / 6=IPv6 only / 46,64=IPv4 and IPv6 | 4 | Command channel: IP version |

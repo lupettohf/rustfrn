@@ -242,15 +242,9 @@ impl Hub {
                 OK
             }
             // Not in the original: read server.ini and networks.cfg again.
-            "00z" => match self.reload() {
-                Ok(notes) => {
-                    notes.iter().for_each(|n| self.log.log(n));
-                    OK
-                }
-                Err(e) => {
-                    self.log.error(&format!("Reload configuration: {e}"));
-                    err("ERROR")
-                }
+            "00z" => match self.reload_and_log() {
+                Ok(()) => OK,
+                Err(()) => err("ERROR"),
             },
             _ => Err(Malformed),
         }
@@ -647,6 +641,19 @@ impl Hub {
     pub fn reload(&mut self) -> Result<Vec<String>, String> {
         let path = self.cfg.path.clone();
         self.reload_from(&path)
+    }
+
+    pub fn reload_and_log(&mut self) -> Result<(), ()> {
+        match self.reload() {
+            Ok(notes) => {
+                notes.iter().for_each(|n| self.log.log(n));
+                Ok(())
+            }
+            Err(e) => {
+                self.log.error(&format!("Reload configuration: {e}"));
+                Err(())
+            }
+        }
     }
 
     fn reload_from(&mut self, path: &Path) -> Result<Vec<String>, String> {

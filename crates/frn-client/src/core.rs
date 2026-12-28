@@ -198,6 +198,7 @@ impl Core {
         };
         c.hour_slot = c.slot().0;
         c.load_no_sound();
+        c.check_tables();
         c.banner();
         c.wires.statics_on = true;
         c.wires.write();
@@ -208,6 +209,16 @@ impl Core {
     fn refresh_web(&mut self) {
         let tx = self.tx.clone();
         frn_web::refresh(&mut self.web, &self.cfg.web, || Arc::new(crate::web::WebApp(tx)), &self.log);
+    }
+
+    /// The tables are read when they are needed; say now if one is missing.
+    fn check_tables(&self) {
+        let s = &self.cfg.sounds;
+        for p in [&s.connect_cfg, &s.roger_cfg].into_iter().flatten() {
+            if let Err(e) = std::fs::File::open(p) {
+                self.log.error(&format!("Sound list {}: {e}", p.display()));
+            }
+        }
     }
 
     fn load_no_sound(&mut self) {
@@ -279,6 +290,11 @@ impl Core {
         let set = SIGNALS.swap(0, Ordering::AcqRel);
         if set & 1 << self.cfg.system.reopen_signal != 0 {
             self.reopen_log();
+        }
+        if set & 1 << self.cfg.system.reload_signal() != 0 {
+            if let Err(e) = self.reload() {
+                self.log.error(&format!("Reload configuration: {e}"));
+            }
         }
         for (s, name) in
             [(libc::SIGTERM, "SIGTERM"), (libc::SIGINT, "SIGINT"), (libc::SIGQUIT, "SIGQUIT"), (libc::SIGHUP, "SIGHUP")]
@@ -457,13 +473,15 @@ impl Core {
     }
 
     fn hours_tick(&mut self, now: Instant) {
-        let (id, start, _) = self.slot();
+        let (id, start, left) = self.slot();
         if id == self.hour_slot {
             return;
         }
-        self.hour_slot = id;
         let h = &self.cfg.hours;
-        if !h.enabled || !crate::config::in_range(h.range, start as u32) || !self.voice.idle() {
+        // The clock may have been set, or the computer asleep.
+        let on_time = id > self.hour_slot && h.interval * 60 - left < 10;
+        self.hour_slot = id;
+        if !h.enabled || !on_time || !crate::config::in_range(h.range, start as u32) || !self.voice.idle() {
             return;
         }
         let name = format!("{:02}_{:02}", start / 60, if h.debug { 0 } else { start % 60 });
@@ -554,6 +572,9 @@ impl Core {
         }
         self.connect_table = Table::new(new.sounds.connect_cfg.clone());
         self.roger_table = Table::new(new.sounds.roger_cfg.clone());
+        if new.sounds != old.sounds {
+            self.check_tables();
+        }
         if new.hours != old.hours {
             self.hour_slot = self.slot().0;
         }

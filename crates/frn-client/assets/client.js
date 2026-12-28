@@ -48,8 +48,8 @@ function station(s) {
     onAir(s),
     s.notice ? h('p.note', null, h('strong', null, tr('Notice of the room:')), s.notice) : null,
     h('div.pair', null,
-      h('section.panel', { 'aria-label': tr('In the room') }, h('div.bar', null, h('h2', null, tr('In the room')), h('span.soft.num', null, s.state === 'online' ? String(s.count) : '')),
-        table([tr('Who'), tr('State'), h('th', { scope: 'col', 'aria-label': tr('Actions') })], people, s.state === 'online' ? tr('Nobody else is here.') : tr('Not connected.'))),
+      h('section.panel', { 'aria-label': tr('In the room') }, h('div.bar', null, h('h2', null, tr('In the room')), h('span.soft.num', null, s.state === 'online' && s.count !== null ? String(s.count) : '')),
+        table([tr('Who'), tr('State'), h('th', { scope: 'col', 'aria-label': tr('Actions') })], people, s.state === 'online' ? (s.available ? tr('Nobody else is here.') : tr('The list is not received, see Settings, Protocol.')) : tr('Not connected.'))),
       h('div.stack', null,
         h('section.panel', { 'aria-label': tr('Radio') }, h('div.bar', null, h('h2', null, tr('Radio')), h('span.tag', { class: s.ptt_on ? 'tx' : s.carrier ? 'rx' : null }, s.ptt_on ? tr('transmitter on') : s.carrier ? tr('signal') : tr('no signal'))),
           h('div.pad.stack', null,
@@ -59,7 +59,7 @@ function station(s) {
             toggle(tr('Listen to the receiver'), '', s.cos, 'cos'))),
         messages(s.messages, s.state === 'online' ? (text) => call('say', { text }) : null,
           s.messages_on ? null : tr('Receiving is off, see Settings, Protocol.')),
-        h('section.panel.pad', { 'aria-label': tr('Connection') }, h('dl.facts', null, [
+        h('section.panel', { 'aria-label': tr('Connection') }, h('div.bar', null, h('h2', null, tr('Connection')), h('button', { type: 'button', onclick: () => act(() => call('reload'), tr('Configuration files read again')) }, tr('Read configuration files again'))), h('dl.facts.pad', null, [
           [tr('Server'), c.place], [tr('Room'), s.room], [tr('Role here'), s.state === 'online' ? ROLES[s.role] : '–'],
           [tr('Running for'), span(s.uptime)], [tr('Version'), s.version],
         ].map(([k, v]) => [h('dt', null, k), h('dd', null, String(v))]))))),

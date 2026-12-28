@@ -30,6 +30,7 @@ pub enum Event {
     /// A command channel request; the reply is `None` to drop the connection.
     Command(Vec<u8>, oneshot::Sender<Option<Vec<u8>>>),
     ReopenLog,
+    Reload,
     Manager(usize, crate::sysman::FromManager),
     /// Runs a closure on the hub, for configuration changes and the web UI.
     Call(Box<dyn FnOnce(&mut crate::hub::Hub) + Send>),

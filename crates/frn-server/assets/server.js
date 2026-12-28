@@ -37,9 +37,14 @@ function newRoom() {
 const TABS = [['', 'Clients'], ['sanctions', 'Mutes and blocks'], ['access', 'Access'], ['settings', 'Settings']];
 
 function roomPage(parts, s) {
-  const name = parts[1] ?? s?.rooms[0]?.name;
+  let name = parts[1] ?? s?.rooms[0]?.name;
   const tab = parts[2] || '';
-  const load = async () => { data = await call('room', { room: name }); };
+  const load = async () => {
+    // The first room may have been deleted since.
+    if (parts[1] === undefined) name = last?.rooms[0]?.name;
+    if (last && !last.rooms.some((r) => r.name === name)) return;
+    data = await call('room', { room: name });
+  };
   const editor = () => {
     if (!editors.has(name)) editors.set(name, new Settings({ inherit: tr('As set for the server'), load: () => call('room_settings', { room: name }), save: (changes) => call('save_room', { room: name, create: false, changes }) }));
     return editors.get(name);
@@ -48,9 +53,9 @@ function roomPage(parts, s) {
     open: async () => { data = undefined; await load(); if (tab === 'settings') await editor().open(); },
     poll: load,
     view: (state) => {
-      if (!data || data.name !== name) return h('p.soft', null, tr('Loading…'));
       const r = state.rooms.find((x) => x.name === name);
       if (!r) return h('p', null, tr('This room no longer exists.'));
+      if (!data || data.name !== name) return h('p.soft', null, tr('Loading…'));
       return [
         h('div.head', null, h('h1', null, name), h('div.soft', null, [
           r.max < 1000 && tr('{0} of {1} places taken', r.clients, r.max), r.hidden && tr('hidden'), r.mode !== 'STANDALONE' && tr('manager: {0}', tr(MODES[r.mode] || r.mode)),
@@ -166,7 +171,7 @@ function removal(state) {
   if (state.rooms.length < 2) return null;
   return h('div', null, h('button.danger', { type: 'button', onclick: () => ask({
     title: tr('Delete the room {0}?', room), text: count(data.clients.length, '1 client is here and will be disconnected.', '{0} clients are here and will be disconnected.'), ok: tr('Delete room'), danger: true,
-    onok: async () => { await call('delete_room', { room }); editors.delete(room); location.hash = '#/'; },
+    onok: async () => { await call('delete_room', { room }); editors.delete(room); last = await call('overview'); location.hash = '#/'; },
   }) }, tr('Delete this room…')));
 }
 
