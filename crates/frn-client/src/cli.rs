@@ -228,7 +228,7 @@ fn dispatch(exe: &str, args: &[String]) -> Result<Outcome, Usage> {
     if o.help || cmd == "help" || cmd == "version" {
         version_lines().iter().for_each(|l| println!("{l}"));
         if cmd != "version" {
-            print!("Command line format:\n  {exe} [flags ...] command [parameters ...]\n{HELP}");
+            print!("Command line format:\n  {exe} [flags ...] command [parameters ...]\n{}", crate::device_names(HELP));
         }
         return Ok(Outcome::Exit(0));
     }
@@ -257,6 +257,10 @@ fn dispatch(exe: &str, args: &[String]) -> Result<Outcome, Usage> {
         }
         "radio" => {
             println!("Names of radio interface types and names of their wires for config:\n{}", radio::TYPES);
+            let found = radio::found();
+            if !found.is_empty() {
+                println!("Devices on this computer:\n  {}", found.join("\n  "));
+            }
             return Ok(Outcome::Exit(0));
         }
         "checkrate" => return Ok(check_rates(&a[0], &a[0])),
@@ -340,8 +344,7 @@ fn offline(cmd: &str, a: &[String], cfg: &Config, width: usize) -> Option<Outcom
     let signal = |sig: i32| -> Result<i32, Outcome> {
         let pid = process::read_pid(&s.pid_file).map_err(|e| fail(5, e))?;
         if process::running(&s.pid_file, pid) {
-            // SAFETY: sends a signal to the process that holds our PID file.
-            unsafe { libc::kill(pid, sig) };
+            let _ = process::send(pid, sig);
         }
         Ok(pid)
     };
@@ -384,7 +387,7 @@ fn offline(cmd: &str, a: &[String], cfg: &Config, width: usize) -> Option<Outcom
                 Outcome::Exit(0)
             },
         ),
-        "stop" => match signal(libc::SIGTERM) {
+        "stop" => match signal(process::signal::TERM) {
             Err(e) => e,
             Ok(pid) => {
                 let until = Instant::now() + Duration::from_secs(5);

@@ -1,6 +1,6 @@
 # Tests and builds everything on each change. A tag such as v1.2.3 also
 # publishes the result as a release. The work is done by the scripts in ci/,
-# which run on any Ubuntu 22.04.
+# which run on any Ubuntu 22.04; ci/windows.sh runs on Windows.
 name: Build
 on:
   push:
@@ -51,6 +51,19 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: ci/windows.sh
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-windows
+          path: dist/*
+          if-no-files-found: error
+
   firmware:
     runs-on: ubuntu-24.04
     container: ubuntu:22.04
@@ -71,7 +84,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [test, programs, firmware]
+    needs: [test, programs, windows, firmware]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

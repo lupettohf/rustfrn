@@ -8,13 +8,21 @@ repository.workspace = true
 [dependencies]
 base64 = "0.22"
 chrono = { optional = true, version = "0.4", default-features = false, features = ["clock"] }
-libc = { version = "0.2", optional = true }
 md-5 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading",
+] }
 
 [features]
 default = ["host"]
 # Everything that needs a full operating system; the board firmware does without.
-host = ["dep:chrono", "dep:libc"]
+host = ["dep:chrono", "dep:libc", "dep:windows-sys"]
 
 [lints]
 workspace = true

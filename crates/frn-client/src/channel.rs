@@ -9,7 +9,6 @@ use frn_common::{chan::{put_str, Args}, log::Logger, value::{format_time, IpVers
 use std::{
     io::{BufReader, Write},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
-    os::fd::AsRawFd,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{sync_channel, SyncSender},
@@ -119,9 +118,7 @@ impl Listeners {
                     log.log(&format!("Start listening: {name}"));
                 }
                 while !stop.load(Ordering::Relaxed) {
-                    let mut p = libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-                    // SAFETY: one valid pollfd, alive for the call.
-                    if unsafe { libc::poll(&mut p, 1, 200) } > 0 {
+                    if frn_common::socket::wait(&l, Duration::from_millis(200)) {
                         match l.accept() {
                             Ok((s, _)) => f(s),
                             Err(_) => std::thread::sleep(Duration::from_millis(100)),

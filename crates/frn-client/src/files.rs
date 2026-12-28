@@ -1,9 +1,7 @@
 //! Scripts, recordings and the small data files of the client.
 use crate::{config::{Config, Recorder as RecorderConfig}, dsp::{to_i16, Block}, lists::Person};
-use frn_common::{fsutil::write_atomic, log::Logger};
-use std::os::unix::process::CommandExt;
+use frn_common::{fsutil::{free_space, shared_with_group, write_atomic}, log::Logger};
 use std::{
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     sync::atomic::{AtomicUsize, Ordering},
     fs::File,
     io::{self, BufWriter, Seek, SeekFrom, Write},
@@ -45,17 +43,7 @@ pub fn exec(log: &Arc<Logger>, show: bool, script: &Path, args: &[String], done:
         log.error(&format!("EXEC: {MAX_SCRIPTS} scripts are running already, not started: {}", script.display()));
         return;
     };
-    let mut command = Command::new(script);
-    // Our threads block signals, which would go on in the script.
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        command.pre_exec(|| {
-            let mut none: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut none);
-            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-            Ok(())
-        });
-    }
+    let (mut command, args) = prepare(script, args);
     let child = command
         .args(&args)
         .stdin(Stdio::null())
@@ -77,6 +65,39 @@ pub fn exec(log: &Arc<Logger>, show: bool, script: &Path, args: &[String], done:
             log.error(&format!("EXEC: Error of executing \"{}\": {e}", script.display()));
         }
     }
+}
+
+#[cfg(not(windows))]
+fn prepare(script: &Path, args: Vec<String>) -> (Command, Vec<String>) {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(script);
+    // Our threads block signals, which would go on in the script.
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    (command, args)
+}
+
+#[cfg(windows)]
+fn prepare(script: &Path, args: Vec<String>) -> (Command, Vec<String>) {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new(script);
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    let batch = script.extension().is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"));
+    (command, if batch { args.iter().map(|a| for_batch(a)).collect() } else { args })
+}
+
+/// Batch files put their arguments into the command line as text, where these
+/// characters could start other programs. Names and messages come from others.
+#[cfg(any(windows, test))]
+fn for_batch(a: &str) -> String {
+    a.chars().map(|c| if c.is_control() || "\"%!^&|<>".contains(c) { '_' } else { c }).collect()
 }
 
 pub fn person_args(p: &Person) -> [String; 6] {
@@ -105,9 +126,9 @@ impl Recording {
         for n in 0..100 {
             let extra = if n == 0 { String::new() } else { format!("_{n}") };
             let path = dir.join(format!("{stamp}{side}{extra}.wav"));
-            match File::options().write(true).create_new(true).mode(0o640).open(&path) {
+            match shared_with_group(File::options().write(true).create_new(true)).open(&path) {
                 Ok(f) => {
-                    if free_space(&f).is_some_and(|n| n < MIN_FREE) {
+                    if free_space(&dir).is_some_and(|n| n < MIN_FREE) {
                         let _ = std::fs::remove_file(&path);
                         return Err(io::ErrorKind::StorageFull.into());
                     }
@@ -142,15 +163,6 @@ impl Recording {
 
 /// No recording starts with less than this left on the disk.
 const MIN_FREE: u64 = 100 << 20;
-
-fn free_space(f: &File) -> Option<u64> {
-    // SAFETY: statvfs is plain data and filled in by the call, which gets a
-    // valid descriptor.
-    unsafe {
-        let mut s: libc::statvfs = std::mem::zeroed();
-        (libc::fstatvfs(f.as_raw_fd(), &mut s) == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
-    }
-}
 
 fn header(samples: u32) -> Vec<u8> {
     let data = samples.saturating_mul(2).min(u32::MAX - 36);
@@ -218,6 +230,11 @@ pub fn save_dynamic_password(c: &Config, host: &str, password: &str) -> io::Resu
 mod tests {
     use super::*;
     use crate::{config::tests::cfg, dsp::SILENT};
+    #[test]
+    fn batch_files_get_harmless_text() {
+        assert_eq!(for_batch("IU0ABC, Aldo (1)"), "IU0ABC, Aldo (1)");
+        assert_eq!(for_batch("a\"&calc|%PATH%^\n"), "a__calc__PATH___");
+    }
     #[test]
     fn data_files() {
         let d = std::env::temp_dir().join(format!("frn-dat-{}", std::process::id()));

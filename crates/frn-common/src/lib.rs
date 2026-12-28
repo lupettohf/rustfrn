@@ -13,6 +13,8 @@ pub mod chan;
 pub mod proto;
 #[cfg(feature = "host")]
 pub mod process;
+#[cfg(feature = "host")]
+pub mod socket;
 pub mod value;
 #[cfg(feature = "host")]
 pub mod log;

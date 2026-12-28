@@ -18,9 +18,21 @@ mod web;
 use crate::core::{Core, SIGNALS};
 use cli::{Mode, StartRequest};
 use frn_common::{log::Logger, process::{self, daemonize, Daemon}};
-use std::{io::Write, sync::{atomic::Ordering, mpsc::sync_channel, Arc}};
+use std::{io::Write, sync::{mpsc::sync_channel, Arc}};
 
-pub const VERSION: &str = "AlterFRN-Client-r7920(2026-04-11)-Linux-amd64-rust";
+pub const VERSION: &str = if cfg!(windows) {
+    "AlterFRN-Client-r7920(2026-04-11)-Windows-amd64-rust"
+} else {
+    "AlterFRN-Client-r7920(2026-04-11)-Linux-amd64-rust"
+};
+
+/// Texts name the devices of Linux; this puts those of Windows into them.
+pub fn device_names(text: &str) -> String {
+    if !cfg!(windows) {
+        return text.into();
+    }
+    text.replace("/dev/ttyS0", "COM3").replace("/dev/ttyUSB0", "COM3").replace("/dev/hidraw0", "1").replace("sends SIGTERM", "ends it properly")
+}
 
 fn main() {
     let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -29,27 +41,6 @@ fn main() {
         cli::Outcome::Start(r) => start(&r),
     };
     std::process::exit(code);
-}
-
-/// Handles signals on a thread of its own; must run before other threads
-/// start, so that they inherit the mask.
-fn collect_signals() {
-    // SAFETY: the set is initialised by sigemptyset before use, and sigwait
-    // only reads it.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2] {
-            libc::sigaddset(&mut set, s);
-        }
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        std::thread::spawn(move || loop {
-            let mut s = 0;
-            if libc::sigwait(&set, &mut s) == 0 {
-                SIGNALS.fetch_or(1 << s, Ordering::AcqRel);
-            }
-        });
-    }
 }
 
 fn start(r: &StartRequest) -> i32 {
@@ -62,11 +53,8 @@ fn start(r: &StartRequest) -> i32 {
         Err(e) => return fail(2, &e),
     };
     let sys = cfg.system.clone();
-    // SAFETY: access only reads the path.
-    let writable = std::ffi::CString::new(sys.write_dir.as_os_str().as_encoded_bytes())
-        .is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::W_OK) } == 0);
-    if !writable {
-        let e = std::io::Error::last_os_error().to_string();
+    if let Err(e) = frn_common::fsutil::writable(&sys.write_dir) {
+        let e = e.to_string();
         let e = e.split(" (os error").next().unwrap_or("");
         return fail(18, &format!("Checking write permissions for working directory \"{}\": {e}", sys.write_dir.display()));
     }
@@ -116,7 +104,7 @@ fn start(r: &StartRequest) -> i32 {
         let _ = w.write_all(line.as_bytes());
     }
     let (tx, rx) = sync_channel(1024);
-    collect_signals();
+    process::collect(&SIGNALS);
     let code = match Core::new(cfg, log.clone(), tx) {
         Ok(c) => c.run(&rx),
         Err(e) => {

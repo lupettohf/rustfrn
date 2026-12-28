@@ -13,7 +13,7 @@ use crate::{
     sounds::{self, Table},
     voice::Voice,
 };
-use frn_common::log::Logger;
+use frn_common::{log::Logger, process::signal};
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
@@ -297,7 +297,7 @@ impl Core {
             }
         }
         for (s, name) in
-            [(libc::SIGTERM, "SIGTERM"), (libc::SIGINT, "SIGINT"), (libc::SIGQUIT, "SIGQUIT"), (libc::SIGHUP, "SIGHUP")]
+            [(signal::TERM, "SIGTERM"), (signal::INT, "SIGINT"), (signal::QUIT, "SIGQUIT"), (signal::HUP, "SIGHUP")]
         {
             if set & 1 << s != 0 && s != self.cfg.system.reopen_signal {
                 self.exit = Some((name.into(), 0));

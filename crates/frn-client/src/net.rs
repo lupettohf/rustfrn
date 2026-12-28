@@ -120,9 +120,15 @@ impl Drop for Link {
     }
 }
 
+/// What the system says when reading takes too long.
+#[cfg(windows)]
+const TIMED_OUT: i32 = windows_sys::Win32::Networking::WinSock::WSAETIMEDOUT;
+#[cfg(not(windows))]
+const TIMED_OUT: i32 = libc::EAGAIN;
+
 pub fn error_text(e: &io::Error) -> String {
     match (e.kind(), e.raw_os_error()) {
-        (io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock, None | Some(libc::EAGAIN)) => "Read timed out".into(),
+        (io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock, None | Some(TIMED_OUT)) => "Read timed out".into(),
         (_, Some(n)) => {
             let t = e.to_string();
             format!("Socket error ({n}): {}", t.split(" (os error").next().unwrap_or(""))

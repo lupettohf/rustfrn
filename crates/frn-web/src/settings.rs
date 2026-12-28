@@ -181,7 +181,7 @@ impl Table {
                 return bad("choose a device from the list.");
             }
             Kind::Wire if !allow_guarded && !v.split(';').all(plain_wire) => {
-                return bad("only COM, CM108, GPIO, VOX, CTRL and SINUS wires with devices in /dev can be set here.");
+                return bad("only COM, CM108, GPIO, VOX, CTRL and SINUS wires with the usual device names can be set here.");
             }
             Kind::Device | Kind::Wire => {}
         }
@@ -265,7 +265,19 @@ fn plain_device(v: &str) -> bool {
         && args.chars().all(|c| c.is_ascii_alphanumeric() || "_,=-".contains(c))
 }
 
+/// Devices a wire may name. The client itself opens nothing else.
+#[cfg(windows)]
+fn plain_port(kind: &str, dev: &str) -> bool {
+    let number = |d: &str| (1..=3).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit());
+    let dev = dev.trim();
+    match kind {
+        "CM108" => number(dev) || dev.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("VID_")),
+        _ => dev.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("COM")) && number(&dev[3..]),
+    }
+}
+
 /// Device files a wire may name: writing to others can destroy data.
+#[cfg(not(windows))]
 fn plain_port(kind: &str, dev: &str) -> bool {
     const SERIAL: [&str; 9] = ["ttyS", "ttyUSB", "ttyACM", "ttyAMA", "ttyO", "ttymxc", "ttyTHS", "serial", "rfcomm"];
     let numbered = |d: &str, p: &str| d.strip_prefix(p).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
@@ -279,7 +291,7 @@ fn plain_port(kind: &str, dev: &str) -> bool {
 
 fn plain_wire(v: &str) -> bool {
     let mut f = v.trim().split(':');
-    let safe = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || "_-.,/*#+ ".contains(c)) && !t.contains("..");
+    let safe = |t: &str| t.chars().all(|c| c.is_ascii_alphanumeric() || "_-.,/*#+& ".contains(c)) && !t.contains("..");
     match f.next().map(str::to_ascii_uppercase).as_deref() {
         // A backslash would hide the end of the device name from this check.
         Some(k @ ("COM" | "CM108")) => f.next().is_some_and(|d| safe(d) && plain_port(k, d)) && f.all(safe),
@@ -327,6 +339,7 @@ mod tests {
             ("T", "Dev", "plug:'file:x'"),
             ("T", "PTT", "FILE:/etc/x"),
             ("T", "PTT", "COM:/dev/../etc/x:RTS"),
+            ("T", "PTT", "COM:C:RTS"),
             ("T", "PTT", "VOX:5;FILE:/etc/x"),
         ] {
             assert!(c(s, k, v, false).is_err(), "{k}={v}");
@@ -354,7 +367,9 @@ mod tests {
         for v in ["ALSA:default", "plughw:CARD=Device,DEV=0", "ALSA:x y"] {
             assert!(c("T", "Dev", v, false).is_ok(), "{v}");
         }
-        for v in ["COM:/dev/ttyS0:RTS:N", "CM108:/dev/hidraw0:GPIO3", "VOX:5:VOX:N"] {
+        const PORTS: [&str; 2] =
+            if cfg!(windows) { ["COM:COM12:RTS:N", "CM108:VID_0D8C&PID_000C:GPIO3"] } else { ["COM:/dev/ttyS0:RTS:N", "CM108:/dev/hidraw0:GPIO3"] };
+        for v in [PORTS[0], PORTS[1], "VOX:5:VOX:N"] {
             assert!(c("T", "PTT", v, false).is_ok(), "{v}");
         }
     }

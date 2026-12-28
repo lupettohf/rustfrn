@@ -75,3 +75,13 @@ features and wiring: https://github.com/JigenDaisuke/KV4P-FRN-Gateway (GPL-3.0: 
 - [x] Every feature and setting of the original client and server is there, or named as missing
 - [x] Bugs, missing pieces, leftovers
 - [x] **Commit + control check**
+
+## 9. Windows (decided 2026-12-28: client first, then server)
+- [x] Shared parts: files and access rights, PID file, background, character sets
+- [x] Client: sound, serial ports, CM108, scripts, command line, web page
+- [x] Client tested in Wine: connection, all commands, voice both ways, PTT
+- [x] Security check of the new code for Windows
+- [ ] Client built and tested by GitHub on Windows, `.zip` in the releases
+- [ ] **Milestone commit + control check: client**
+- [ ] Server: the same
+- [ ] **Milestone commit + control check: server**

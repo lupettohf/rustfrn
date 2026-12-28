@@ -46,8 +46,13 @@ fn page_texts() -> BTreeSet<String> {
 fn setting_texts() -> BTreeSet<String> {
     let mut all = BTreeSet::new();
     for file in ["frn-server/src/settings.txt", "frn-server/src/room_settings.txt", "frn-client/src/settings.txt"] {
-        let groups = frn_web::settings::Table::parse(&read(file)).describe(true, |_, _| None);
-        collect(&groups, &mut all);
+        let linux = read(file);
+        // The client on Windows names other devices.
+        let windows = linux.replace("/dev/ttyS0", "COM3").replace("/dev/hidraw0", "1");
+        for text in [linux, windows] {
+            let groups = frn_web::settings::Table::parse(&text).describe(true, |_, _| None);
+            collect(&groups, &mut all);
+        }
     }
     all
 }

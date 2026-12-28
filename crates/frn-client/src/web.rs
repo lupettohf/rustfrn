@@ -35,7 +35,7 @@ impl Chat {
 
 fn table() -> &'static Table {
     static T: OnceLock<Table> = OnceLock::new();
-    T.get_or_init(|| Table::parse(include_str!("settings.txt")))
+    T.get_or_init(|| Table::parse(&crate::device_names(include_str!("settings.txt"))))
 }
 
 const ON: &str = r#"{"on":true}"#;

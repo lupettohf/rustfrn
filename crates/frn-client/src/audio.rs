@@ -4,15 +4,15 @@ use crate::{
     config::{Audio as Config, Stream},
     dsp::{to_i16, Block, Resampler, BLOCK, SILENT},
 };
-use alsa::{
-    device_name::HintIter,
-    pcm::{Access, Format, Frames, HwParams, State, PCM},
-    Direction, ValueOr,
-};
 use std::{
     sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError},
     time::{Duration, Instant},
 };
+
+#[cfg_attr(windows, path = "audio/windows.rs")]
+#[cfg_attr(not(windows), path = "audio/unix.rs")]
+mod system;
+use system::Card;
 
 const BLOCK_TIME: Duration = Duration::from_millis(40);
 /// Longest time for playing out what the card has buffered.
@@ -45,47 +45,23 @@ pub enum Event {
 pub struct Device {
     /// As shown to the user and written in the config file.
     pub name: String,
-    pub pcm: String,
+    /// The system's own name.
+    pub id: String,
 }
 
-/// Keeps the library from printing to the terminal; errors are returned to us
-/// as well. Applies to the calling thread.
-fn quiet() {
-    unsafe extern "C" fn ignore(
-        _: *const libc::c_char,
-        _: libc::c_int,
-        _: *const libc::c_char,
-        _: libc::c_int,
-        _: *const libc::c_char,
-        _: *mut alsa_sys::__va_list_tag,
-    ) {
-    }
-    // SAFETY: the handler has the required signature and touches nothing.
-    unsafe { alsa_sys::snd_lib_error_set_local(Some(ignore)) };
+enum OpenError {
+    NotFound,
+    Failed(String),
+}
+
+/// A problem while recording; `lost` when the card must be opened again.
+struct Fault {
+    text: Option<String>,
+    lost: bool,
 }
 
 pub fn devices(capture: bool) -> Vec<Device> {
-    quiet();
-    let dir = if capture { Direction::Capture } else { Direction::Playback };
-    let mut out: Vec<Device> = Vec::new();
-    for card in alsa::card::Iter::new().flatten() {
-        let Ok(ctl) = alsa::Ctl::from_card(&card, true) else { continue };
-        let name = ctl.card_info().ok().and_then(|i| i.get_name().map(str::to_owned).ok()).unwrap_or_default();
-        for dev in alsa::ctl::DeviceIter::new(&ctl) {
-            let Ok(info) = ctl.pcm_info(dev as u32, 0, dir) else { continue };
-            let dname = info.get_name().unwrap_or("").to_owned();
-            let (c, d) = (card.get_index(), dev);
-            out.push(Device { name: format!("ALSA:{name}: {dname} (hw:{c},{d})"), pcm: format!("plughw:{c},{d}") });
-        }
-    }
-    if let Ok(hints) = HintIter::new_str(None, "pcm") {
-        for h in hints {
-            let Some(n) = h.name else { continue };
-            if !n.contains(':') && n != "null" && h.direction.is_none_or(|d| d == dir) {
-                out.push(Device { name: format!("ALSA:{n}"), pcm: n });
-            }
-        }
-    }
+    let mut out = system::devices(capture);
     let names: Vec<String> = out.iter().map(|d| d.name.clone()).collect();
     for (i, d) in out.iter_mut().enumerate() {
         if names.iter().filter(|n| **n == d.name).count() > 1 {
@@ -115,72 +91,24 @@ pub fn unescape(s: &str) -> String {
     out
 }
 
-/// ALSA name of a configured device.
-fn find(name: &str, capture: bool) -> Option<String> {
-    let plain = unescape(name);
-    let list = devices(capture);
-    let base = |n: &str| n.split(" (hw:").next().unwrap_or(n).to_lowercase();
-    if let Some(d) = list
-        .iter()
-        .find(|d| d.name == name)
-        .or_else(|| list.iter().find(|d| d.name == plain))
-        // The card number may have changed since the file was written.
-        .or_else(|| list.iter().find(|d| plain.contains(" (hw:") && base(&d.name) == base(&plain)))
-    {
-        return Some(d.pcm.clone());
-    }
-    let raw = match plain.split_once(':') {
-        Some((api, rest)) if api.eq_ignore_ascii_case("ALSA") => rest.to_owned(),
-        _ => plain,
-    };
-    (!raw.is_empty()).then_some(raw)
-}
-
 // ---- streams
 
-struct Card {
-    pcm: PCM,
-    channels: usize,
-}
-
 fn open(s: &Stream, capture: bool, channels: u32) -> Result<Card, OpenError> {
-    let what = if capture { "Input (capture)" } else { "Output (playback)" };
     if s.device.is_empty() {
-        let e = if capture { "No audio input (capture) device specified." } else { "No audio output (playback) device specified" };
-        return Err(OpenError::NotFound(e.into()));
+        return Err(OpenError::NotFound);
     }
-    let missing = || OpenError::NotFound(format!("{what} audio device not found: {}", s.device));
-    let name = find(&s.device, capture).ok_or_else(missing)?;
-    let dir = if capture { Direction::Capture } else { Direction::Playback };
-    let pcm = PCM::new(&name, dir, true).map_err(|e| match e.errno() {
-        libc::ENOENT | libc::ENODEV | libc::ENXIO => missing(),
-        _ => OpenError::Failed(e.to_string()),
-    })?;
-    let failed = |e: alsa::Error| OpenError::Failed(e.to_string());
-    {
-        let hw = HwParams::any(&pcm).map_err(failed)?;
-        hw.set_access(Access::RWInterleaved).map_err(failed)?;
-        hw.set_format(Format::s16()).map_err(failed)?;
-        hw.set_channels(channels).map_err(failed)?;
-        hw.set_rate(s.rate, ValueOr::Nearest).map_err(failed)?;
-        // Recording gets a generous buffer, it adds no delay there.
-        let ms = if capture { 500 } else if s.latency_ms > 0 { s.latency_ms as u32 } else { 80 * s.factor as u32 };
-        hw.set_period_time_near(20_000, ValueOr::Nearest).map_err(failed)?;
-        hw.set_buffer_time_near(ms.max(60) * 1000, ValueOr::Nearest).map_err(failed)?;
-        pcm.hw_params(&hw).map_err(failed)?;
-    }
-    if !capture {
-        let (buffer, _) = pcm.get_params().map_err(failed)?;
-        let sw = pcm.sw_params_current().map_err(failed)?;
-        sw.set_start_threshold((buffer * 3 / 4).max(1) as Frames).map_err(failed)?;
-        pcm.sw_params(&sw).map_err(failed)?;
-    }
-    Ok(Card { pcm, channels: channels as usize })
+    // Recording gets a generous buffer, it adds no delay there.
+    let ms = if capture { 500 } else if s.latency_ms > 0 { s.latency_ms as u32 } else { 80 * s.factor as u32 };
+    Card::open(&s.device, capture, channels, s.rate, ms.max(60))
 }
 
-enum OpenError {
-    NotFound(String),
-    Failed(String),
+fn not_found(s: &Stream, capture: bool) -> String {
+    match (s.device.as_str(), capture) {
+        ("", true) => "No audio input (capture) device specified.".into(),
+        ("", false) => "No audio output (playback) device specified".into(),
+        (d, true) => format!("Input (capture) audio device not found: {d}"),
+        (d, false) => format!("Output (playback) audio device not found: {d}"),
+    }
 }
 
 pub struct Audio {
@@ -234,7 +162,8 @@ impl<F: Fn(Event) -> bool> Worker<F> {
         let s = if capture { &self.cfg.input } else { &self.cfg.output };
         match open(s, capture, channels) {
             Ok(c) => Some(c),
-            Err(OpenError::NotFound(e)) => {
+            Err(OpenError::NotFound) => {
+                let e = not_found(s, capture);
                 self.error(e);
                 (self.emit)(Event::NotFound);
                 None
@@ -279,7 +208,7 @@ impl<F: Fn(Event) -> bool> Worker<F> {
                 Err(TryRecvError::Disconnected) => return None,
                 Err(TryRecvError::Empty) => {}
             }
-            let Some(c) = &card else {
+            let Some(c) = &mut card else {
                 // Without a card time goes on with silence, so that carrier
                 // detection by wire and all timers keep working.
                 let wait = next_silent.saturating_duration_since(Instant::now());
@@ -296,19 +225,8 @@ impl<F: Fn(Event) -> bool> Worker<F> {
                 }
                 continue;
             };
-            match c.pcm.io_i16().and_then(|io| io.readi(&mut raw[fill..])) {
-                Ok(0) => {}
-                Ok(n) => {
-                    fill += n;
-                    self.alive();
-                }
-                Err(e) if e.errno() == libc::EAGAIN => {
-                    let r = c.pcm.wait(Some(100));
-                    if let Err(e) = r {
-                        if c.pcm.try_recover(e, true).is_err() {
-                            card = None;
-                        }
-                    }
+            match c.read(&mut raw[fill..]) {
+                Ok(0) => {
                     if self.check_dead() {
                         // Opened again at once: some cards recover only so.
                         drop(card.take());
@@ -317,9 +235,15 @@ impl<F: Fn(Event) -> bool> Worker<F> {
                         next_silent = Instant::now() + BLOCK_TIME;
                     }
                 }
+                Ok(n) => {
+                    fill += n;
+                    self.alive();
+                }
                 Err(e) => {
-                    self.error(if e.errno() == libc::EPIPE { "WARNING: Audio overflow".into() } else { e.to_string() });
-                    if c.pcm.try_recover(e, true).and_then(|()| c.pcm.start()).is_err() {
+                    if let Some(t) = e.text {
+                        self.error(t);
+                    }
+                    if e.lost {
                         card = None;
                         retry = Instant::now() + Duration::from_secs(1);
                         next_silent = Instant::now() + BLOCK_TIME;
@@ -365,7 +289,7 @@ impl<F: Fn(Event) -> bool> Worker<F> {
                     }
                     let samples = self.interleave(&y, &s, &mut phase);
                     self.alive();
-                    let written = match &card {
+                    let written = match &mut card {
                         Some(c) => self.write(c, &samples),
                         None => Err(()),
                     };
@@ -373,8 +297,8 @@ impl<F: Fn(Event) -> bool> Worker<F> {
                         Ok(true) => {}
                         // Aborted while writing.
                         Ok(false) => {
-                            if let Some(c) = &card {
-                                let _ = c.pcm.drop();
+                            if let Some(c) = &mut card {
+                                c.stop();
                             }
                             return Some(());
                         }
@@ -386,7 +310,7 @@ impl<F: Fn(Event) -> bool> Worker<F> {
                     (self.emit)(Event::Need(id));
                 }
                 Ok(Cmd::Finish) => {
-                    if let Some(c) = &card {
+                    if let Some(c) = &mut card {
                         self.drain(c);
                     }
                     let extra = self.cfg.out_delay.max(0) as u64;
@@ -395,8 +319,8 @@ impl<F: Fn(Event) -> bool> Worker<F> {
                     return Some(());
                 }
                 Ok(Cmd::Abort) => {
-                    if let Some(c) = &card {
-                        let _ = c.pcm.drop();
+                    if let Some(c) = &mut card {
+                        c.stop();
                     }
                     return Some(());
                 }
@@ -422,33 +346,26 @@ impl<F: Fn(Event) -> bool> Worker<F> {
     }
 
     /// `Ok(false)` when an abort arrived meanwhile.
-    fn write(&mut self, c: &Card, samples: &[i16]) -> Result<bool, ()> {
+    fn write(&mut self, c: &mut Card, samples: &[i16]) -> Result<bool, ()> {
         let mut at = 0;
         let mut last_reset = self.progress;
         while at < samples.len() {
-            match c.pcm.io_i16().and_then(|io| io.writei(&samples[at..])) {
-                Ok(n) => {
-                    at += n * c.channels;
-                    self.alive();
-                }
-                Err(e) if e.errno() == libc::EAGAIN => {
-                    if c.pcm.wait(Some(50)).is_err() {
-                        let _ = c.pcm.prepare();
-                    }
+            match c.write(&samples[at..]) {
+                Ok(0) => {
                     self.check_dead();
                     // Some drivers miss an underrun and never ask for more.
                     if self.progress.elapsed() > Duration::from_millis(500) && last_reset.elapsed() > Duration::from_secs(1) {
                         last_reset = Instant::now();
-                        let _ = c.pcm.drop();
-                        let _ = c.pcm.prepare();
+                        c.reset();
                     }
                 }
+                Ok(n) => {
+                    at += n;
+                    self.alive();
+                }
                 Err(e) => {
-                    let text = e.to_string();
-                    if c.pcm.try_recover(e, true).is_err() {
-                        self.error(text);
-                        return Err(());
-                    }
+                    self.error(e);
+                    return Err(());
                 }
             }
             match self.rx.try_recv() {
@@ -462,22 +379,20 @@ impl<F: Fn(Event) -> bool> Worker<F> {
 
     /// Waits until everything has been heard. The library's own function for
     /// this blocks for ever when a sound server has stopped.
-    fn drain(&self, c: &Card) {
+    fn drain(&self, c: &mut Card) {
         let limit = Instant::now() + DRAIN_LIMIT;
         // A short sound may not have filled the buffer enough to begin.
-        if c.pcm.state() == State::Prepared {
-            let _ = c.pcm.start();
-        }
+        c.begin();
         // A negative correction ends that much earlier.
         let early = (-self.cfg.out_delay).max(0) * i64::from(self.cfg.output.rate) / 1000;
-        while c.pcm.state() == State::Running && c.pcm.delay().is_ok_and(|n| n > early as Frames) {
+        while c.left() > early {
             if Instant::now() > limit {
                 (self.emit)(Event::Dead);
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let _ = c.pcm.drop();
+        c.stop();
     }
 }
 
@@ -487,11 +402,5 @@ pub fn rates(name: &str, capture: bool) -> Option<Vec<u32>> {
         8000, 10_000, 11_025, 12_000, 15_000, 16_000, 18_000, 20_000, 22_050, 24_000, 25_000, 30_000, 32_000, 36_000,
         40_000, 44_100, 48_000,
     ];
-    let pcm = find(name, capture)?;
-    // Ask the hardware itself, not the converting layer above it.
-    let pcm = pcm.strip_prefix("plug").filter(|p| p.starts_with("hw:")).unwrap_or(&pcm).to_owned();
-    let dir = if capture { Direction::Capture } else { Direction::Playback };
-    let pcm = PCM::new(&pcm, dir, true).ok()?;
-    let hw = HwParams::any(&pcm).ok()?;
-    Some(TRY.into_iter().filter(|r| hw.test_rate(*r).is_ok()).collect())
+    system::accepts(name, capture, &TRY)
 }

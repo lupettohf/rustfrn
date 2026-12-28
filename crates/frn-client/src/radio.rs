@@ -1,15 +1,34 @@
 //! Wires to the transceiver: PTT, COS (carrier), and indicator outputs.
 use std::{
     fs::{File, OpenOptions},
-    io::{Read, Write},
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    io::Write,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
+#[cfg_attr(windows, path = "radio/windows.rs")]
+#[cfg_attr(not(windows), path = "radio/unix.rs")]
+mod system;
+pub use system::list as found;
+use system::Port;
+
+/// Wires of a serial port.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Line {
+    St,
+    Sr,
+    Cts,
+    Ring,
+    Dsr,
+    Dcd,
+    Le,
+    Dtr,
+    Rts,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
-    Com { dev: PathBuf, bits: i32 },
+    Com { dev: PathBuf, line: Line },
     Cm108 { dev: PathBuf, mask: u8 },
     File(PathBuf),
     Gpio(PathBuf),
@@ -18,6 +37,31 @@ enum Kind {
     Sinus { freq: f32, amp: f32 },
 }
 
+#[cfg(windows)]
+pub const TYPES: &str = "COM
+  CTS - Input
+  DCD - Input
+  RING - Input
+  DSR - Input
+  DTR - Output
+  RTS - Output
+VOX
+  VOX - Input
+FILE
+  FILE - Input/Output
+CTRL
+  CTRL - Input
+SINUS
+  SINUS - Output
+CM108
+  VOLUP - Input
+  VOLDN - Input
+  GPIO1 - Output
+  GPIO2 - Output
+  GPIO3 - Output
+  GPIO4 - Output";
+
+#[cfg(not(windows))]
 pub const TYPES: &str = "COM
   ST - Input
   SR - Input
@@ -50,7 +94,7 @@ pub struct Wire {
     kind: Kind,
     inverted: bool,
     text: String,
-    file: Option<File>,
+    port: Option<Port>,
     /// Last level seen, kept while the device reports nothing new.
     level: bool,
     retry: Instant,
@@ -64,7 +108,18 @@ fn split(s: &str) -> Vec<String> {
     let mut it = s.chars();
     while let Some(c) = it.next() {
         match c {
+            // In paths of Windows it also separates folders.
+            '\\' if cfg!(windows) && !it.clone().next().is_some_and(|n| ":\\".contains(n)) => {
+                out.last_mut().expect("never empty").push(c);
+            }
             '\\' => out.last_mut().expect("never empty").extend(it.next()),
+            // As in C:/ptt.txt
+            ':' if cfg!(windows)
+                && it.clone().next().is_some_and(|n| "/\\".contains(n))
+                && out.last().is_some_and(|f| f.len() == 1 && f.as_bytes()[0].is_ascii_alphabetic()) =>
+            {
+                out.last_mut().expect("never empty").push(c);
+            }
             ':' => out.push(String::new()),
             c => out.last_mut().expect("never empty").push(c),
         }
@@ -89,24 +144,24 @@ impl Wire {
             )),
             None => Err(format!("wire \"{full}\": Wire not found on the device")),
         };
-        let need_dev = || if dev.is_empty() { Err(format!("{ty}: Device not found")) } else { Ok(base.join(dev)) };
+        let need_dev = |d: Option<PathBuf>| d.filter(|_| !dev.is_empty()).ok_or(format!("{ty}: Device not found"));
         let mut mode = get(3);
         let kind = match ty.as_str() {
             "COM" => {
-                let (bits, out) = match wire.as_str() {
-                    "ST" => (libc::TIOCM_ST, Some(false)),
-                    "SR" => (libc::TIOCM_SR, Some(false)),
-                    "CTS" => (libc::TIOCM_CTS, Some(false)),
-                    "RING" => (libc::TIOCM_RNG, Some(false)),
-                    "DSR" => (libc::TIOCM_DSR, Some(false)),
-                    "DCD" => (libc::TIOCM_CAR, Some(false)),
-                    "LE" => (libc::TIOCM_LE, Some(true)),
-                    "DTR" => (libc::TIOCM_DTR, Some(true)),
-                    "RTS" => (libc::TIOCM_RTS, Some(true)),
-                    _ => (0, None),
+                let (line, out) = match wire.as_str() {
+                    "ST" => (Line::St, Some(false)),
+                    "SR" => (Line::Sr, Some(false)),
+                    "CTS" => (Line::Cts, Some(false)),
+                    "RING" => (Line::Ring, Some(false)),
+                    "DSR" => (Line::Dsr, Some(false)),
+                    "DCD" => (Line::Dcd, Some(false)),
+                    "LE" => (Line::Le, Some(true)),
+                    "DTR" => (Line::Dtr, Some(true)),
+                    "RTS" => (Line::Rts, Some(true)),
+                    _ => (Line::St, None),
                 };
                 direction(out)?;
-                Kind::Com { dev: need_dev()?, bits }
+                Kind::Com { dev: need_dev(system::device(false, dev, base))?, line }
             }
             "CM108" => {
                 let (mask, out) = match wire.as_str() {
@@ -119,10 +174,11 @@ impl Wire {
                     _ => (0, None),
                 };
                 direction(out)?;
-                Kind::Cm108 { dev: need_dev()?, mask }
+                Kind::Cm108 { dev: need_dev(system::device(true, dev, base))?, mask }
             }
-            "FILE" => Kind::File(need_dev()?),
+            "FILE" => Kind::File(need_dev(Some(base.join(dev)))?),
             // GPIO:<number>:<directory>:MODE through sysfs, as the sample config shows.
+            "GPIO" if cfg!(windows) => return Err("GPIO: Device not found".into()),
             "GPIO" => {
                 let dir = if get(2).is_empty() { format!("gpio{dev}") } else { get(2).to_owned() };
                 if dir.contains('/') || dir.starts_with('.') {
@@ -161,7 +217,7 @@ impl Wire {
             kind,
             inverted,
             text,
-            file: None,
+            port: None,
             level: false,
             retry: Instant::now(),
             failed: false,
@@ -201,25 +257,14 @@ impl Wire {
     }
 
     fn open(&mut self) {
-        let dev = match &self.kind {
-            Kind::Com { dev, .. } | Kind::Cm108 { dev, .. } => dev.clone(),
+        let (dev, r) = match &self.kind {
+            Kind::Com { dev, .. } => (dev.clone(), Port::serial(dev)),
+            Kind::Cm108 { dev, .. } => (dev.clone(), Port::cm108(dev)),
             _ => return,
         };
-        let r = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
-            .open(&dev)
-            .and_then(|f| {
-                match self.kind {
-                    Kind::Com { .. } => setup_serial(&f)?,
-                    _ => check_hidraw(&f)?,
-                }
-                Ok(f)
-            });
         match r {
-            Ok(f) => {
-                self.file = Some(f);
+            Ok(p) => {
+                self.port = Some(p);
                 if std::mem::take(&mut self.failed) {
                     self.error = Some(format!("Device is successfully reopened: {}", dev.display()));
                 }
@@ -229,7 +274,7 @@ impl Wire {
     }
 
     fn fail(&mut self, e: String) {
-        self.file = None;
+        self.port = None;
         self.retry = Instant::now() + Duration::from_secs(3);
         if !std::mem::replace(&mut self.failed, true) {
             self.error = Some(e);
@@ -237,10 +282,10 @@ impl Wire {
     }
 
     fn ready(&mut self) -> bool {
-        if self.file.is_none() && Instant::now() >= self.retry {
+        if self.port.is_none() && Instant::now() >= self.retry {
             self.open();
         }
-        self.file.is_some()
+        self.port.is_some()
     }
 
     pub fn set(&mut self, on: bool) {
@@ -257,28 +302,25 @@ impl Wire {
                 }
             }
             Kind::Gpio(p) => OpenOptions::new().write(true).open(p).and_then(|mut f| f.write_all(if v { b"1" } else { b"0" })),
-            Kind::Com { bits, .. } => {
-                let bits = *bits;
+            Kind::Com { line, .. } => {
+                let line = *line;
                 if !self.ready() {
                     return;
                 }
-                let req = if v { libc::TIOCMBIS } else { libc::TIOCMBIC };
-                let fd = self.file.as_ref().map_or(-1, AsRawFd::as_raw_fd);
-                // SAFETY: the request takes a pointer to an int, alive for the call.
-                check(unsafe { libc::ioctl(fd, req, &bits) })
+                self.port.as_ref().map_or(Ok(()), |p| p.set(line, v))
             }
             Kind::Cm108 { mask, .. } => {
                 let report = [0, 0, if v { *mask } else { 0 }, *mask, 0];
                 if !self.ready() {
                     return;
                 }
-                self.file.as_mut().map_or(Ok(()), |f| f.write_all(&report))
+                self.port.as_mut().map_or(Ok(()), |p| p.report(&report))
             }
             Kind::Vox(_) | Kind::Ctrl | Kind::Sinus { .. } => return,
         };
         match r {
             Err(e) => self.fail(format!("Setting value for wire {}: {e}", self.text)),
-            Ok(()) if self.file.is_none() => self.failed = false,
+            Ok(()) if self.port.is_none() => self.failed = false,
             Ok(()) => {}
         }
     }
@@ -297,16 +339,13 @@ impl Wire {
                     return false;
                 }
             },
-            Kind::Com { bits, .. } => {
-                let bits = *bits;
+            Kind::Com { line, .. } => {
+                let line = *line;
                 if !self.ready() {
                     return false;
                 }
-                let fd = self.file.as_ref().map_or(-1, AsRawFd::as_raw_fd);
-                let mut v: i32 = 0;
-                // SAFETY: the request stores one int through a valid pointer.
-                match check(unsafe { libc::ioctl(fd, libc::TIOCMGET, &mut v) }) {
-                    Ok(()) => v & bits != 0,
+                match self.port.as_ref().map_or(Ok(false), |p| p.get(line)) {
+                    Ok(v) => v,
                     Err(e) => {
                         self.fail(format!("Getting value of wire {}: {e}", self.text));
                         return false;
@@ -318,17 +357,12 @@ impl Wire {
                 if !self.ready() {
                     return false;
                 }
-                let mut report = [0; 4];
-                // Read everything pending; the last report counts.
-                while let Some(f) = &mut self.file {
-                    match f.read(&mut report) {
-                        Ok(n) if n > 0 => self.level = report[0] & mask != 0,
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                        Ok(_) => break,
-                        Err(e) => {
-                            self.fail(format!("Getting value of wire {}: {e}", self.text));
-                            return false;
-                        }
+                match self.port.as_mut().map_or(Ok(None), Port::keys) {
+                    Ok(Some(keys)) => self.level = keys & mask != 0,
+                    Ok(None) => {}
+                    Err(e) => {
+                        self.fail(format!("Getting value of wire {}: {e}", self.text));
+                        return false;
                     }
                 }
                 self.level
@@ -336,32 +370,6 @@ impl Wire {
             Kind::Vox(_) | Kind::Ctrl | Kind::Sinus { .. } => return false,
         };
         raw != self.inverted
-    }
-}
-
-fn check(r: i32) -> std::io::Result<()> {
-    if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
-}
-
-/// Reports written to anything else, such as a disk, would destroy data.
-fn check_hidraw(f: &File) -> std::io::Result<()> {
-    const HIDIOCGRAWINFO: libc::c_ulong = 0x8008_4803;
-    let mut info = [0u8; 8];
-    // SAFETY: the request stores 8 bytes (bus, vendor, product) into the array.
-    check(unsafe { libc::ioctl(f.as_raw_fd(), HIDIOCGRAWINFO as _, info.as_mut_ptr()) })
-        .map_err(|_| std::io::Error::other("not a USB sound device (hidraw)"))
-}
-
-fn setup_serial(f: &File) -> std::io::Result<()> {
-    let fd = f.as_raw_fd();
-    // SAFETY: termios is plain data and filled in by tcgetattr before use.
-    unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        check(libc::tcgetattr(fd, &mut t))?;
-        libc::cfmakeraw(&mut t);
-        t.c_cflag |= libc::CLOCAL | libc::CREAD;
-        libc::cfsetspeed(&mut t, libc::B9600);
-        check(libc::tcsetattr(fd, libc::TCSANOW, &t))
     }
 }
 
@@ -374,7 +382,7 @@ mod tests {
     #[test]
     fn errors_like_original() {
         assert_eq!(p("NOPE:1", "PTT", true).err().unwrap(), "Invalid radio interface type: \"NOPE\"");
-        assert_eq!(p("COM:/dev/null:CTS:N", "PTT", true).err().unwrap(), "WRITE: wire \"COM:/dev/null:CTS\": Invalid access to wire on the device");
+        assert_eq!(p("COM:COM9:CTS:N", "PTT", true).err().unwrap(), "WRITE: wire \"COM:COM9:CTS\": Invalid access to wire on the device");
         assert!(p("CM108:/dev/null:GPIO1", "COS", false).err().unwrap().starts_with("READ:"));
         assert_eq!(p("VOX:500", "STATIC", true).err().unwrap(), "Interface type VOX not allowed for signal STATIC");
     }
@@ -392,6 +400,7 @@ mod tests {
         }
         let _ = std::fs::remove_file(d);
     }
+    #[cfg(unix)]
     #[test]
     fn writes_only_to_hidraw() {
         let d = std::env::temp_dir().join(format!("frn-disk-{}", std::process::id()));
@@ -408,5 +417,7 @@ mod tests {
         assert_eq!(p("sinus:1000:0.5", "PTT", true).unwrap().tone(), Some((1000.0, 0.5, false)));
         assert!(p("CTRL", "COS", false).unwrap().is_ctrl());
         assert_eq!(split(r"FILE:a\:b:c"), ["FILE", "a:b", "c"]);
+        #[cfg(windows)]
+        assert_eq!(split(r"FILE:C:\x\ptt::1"), ["FILE", r"C:\x\ptt", "", "1"]);
     }
 }

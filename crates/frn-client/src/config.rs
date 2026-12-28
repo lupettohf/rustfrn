@@ -1,8 +1,8 @@
 //! `frnconsole.cfg.unix`.
-use frn_common::{charset::Charset, ini::Ini, value::*};
+use frn_common::{charset::Charset, ini::Ini, process::signal, value::*};
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_NAME: &str = "frnconsole.cfg.unix";
+pub const DEFAULT_NAME: &str = if cfg!(windows) { "frnconsole.cfg" } else { "frnconsole.cfg.unix" };
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Auth {
@@ -691,7 +691,7 @@ impl Command {
 impl System {
     /// `reload` uses the other one of the two signals.
     pub fn reload_signal(&self) -> i32 {
-        if self.reopen_signal == libc::SIGUSR1 { libc::SIGUSR2 } else { libc::SIGUSR1 }
+        if self.reopen_signal == signal::USR1 { signal::USR2 } else { signal::USR1 }
     }
 
     fn read(r: &R, cwd: &Path, write_dir: PathBuf) -> Result<Self, String> {
@@ -707,13 +707,14 @@ impl System {
             log_file: tidy(&cwd.join(r.get("LogFile").unwrap_or("frnclient.log"))),
             pid_file: {
                 let p = r.get("PidFile").unwrap_or("frnclient.pid");
-                if p.contains('/') { tidy(&cwd.join(p)) } else { Path::new("/var/run").join(p) }
+                let folder = p.contains(std::path::is_separator) || cfg!(windows);
+                if folder { tidy(&cwd.join(p)) } else { Path::new("/var/run").join(p) }
             },
             backup_file: write_dir.join(r.get("BackupServersFileName").unwrap_or("backupserver1.dat")),
             dynpass_file: write_dir.join(r.get("DynamicPasswordFileName").unwrap_or("dynpass1.dat")),
             reopen_signal: match r.text("ReopenLogSignal").to_ascii_uppercase().as_str() {
-                "SIGUSR2" | "USR2" | "U2" | "1" => libc::SIGUSR2,
-                _ => libc::SIGUSR1,
+                "SIGUSR2" | "USR2" | "U2" | "1" => signal::USR2,
+                _ => signal::USR1,
             },
             log_list: match r.text("LogClientList").as_str() {
                 "0" => LogList::None,

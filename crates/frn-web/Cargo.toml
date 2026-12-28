@@ -12,7 +12,6 @@ frn-common = { path = "../frn-common" }
 getrandom = "0.3"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "service"] }
-libc = "0.2"
 serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["net", "rt", "time", "sync", "macros"] }

@@ -4,12 +4,11 @@ use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use frn_common::ini::Ini;
+use frn_common::{fsutil::{create_private, open_trusted}, ini::Ini};
 use std::{
     collections::HashMap,
     io::{Read, Write},
     net::IpAddr,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -77,15 +76,8 @@ pub fn origin(ip: IpAddr) -> IpAddr {
 }
 
 fn first_password(path: &Path) -> Result<String, String> {
-    let open = |o: &mut std::fs::OpenOptions| o.custom_flags(libc::O_NOFOLLOW).open(path);
-    match open(std::fs::OpenOptions::new().read(true)) {
+    match open_trusted(path) {
         Ok(f) => {
-            use std::os::unix::fs::MetadataExt;
-            let m = f.metadata().map_err(|e| e.to_string())?;
-            // SAFETY: geteuid has no preconditions.
-            if m.mode() & 0o022 != 0 || m.uid() != 0 && m.uid() != unsafe { libc::geteuid() } {
-                return Err("other users can change the file; delete it to get a new one".into());
-            }
             let mut s = String::new();
             f.take(1000).read_to_string(&mut s).map_err(|e| e.to_string())?;
             let s = s.trim();
@@ -101,7 +93,7 @@ fn first_password(path: &Path) -> Result<String, String> {
     const SYMBOLS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
     let password: String =
         random::<20>()?.iter().map(|b| char::from(SYMBOLS[usize::from(b % 32)])).collect();
-    let mut f = open(std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)).map_err(|e| e.to_string())?;
+    let mut f = create_private(path).map_err(|e| e.to_string())?;
     writeln!(f, "{password}").map_err(|e| e.to_string())?;
     Ok(password)
 }
@@ -239,12 +231,15 @@ mod tests {
 
     #[test]
     fn password_life() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("frnweb-auth-{}", std::process::id()));
         let cfg = config(&dir);
         let a = Auth::new(cfg.clone()).unwrap();
         let ip: IpAddr = "10.0.0.1".parse().unwrap();
-        assert_eq!(std::fs::metadata(&cfg.first_password).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&cfg.first_password).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         let first = std::fs::read_to_string(&cfg.first_password).unwrap().trim().to_owned();
         assert_eq!(first.len(), 20);
         assert!(!a.has_own_password());

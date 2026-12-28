@@ -229,7 +229,7 @@ mod tests {
             "12:RESET;34:EXEC:./x.sh; 341:N:Sub;78:CONNECT:h:10034:My:Room;9:NET;5:BOGUS;6:C:h:0:x;AB:s",
             "/d".as_ref(),
         );
-        let t: Vec<_> = c.iter().map(ToString::to_string).collect();
+        let t: Vec<_> = c.iter().map(|c| c.to_string().replace('\\', "/")).collect();
         assert_eq!(t, ["12:RESET", "34:EXECUTE:/d/./x.sh", "78:CONNECT:h:10034:My:Room", "AB:STATUS"]);
         let mut m = Matcher::new(Decoder::new(800.0, 2.5, 1), c, 15);
         let t = Instant::now();

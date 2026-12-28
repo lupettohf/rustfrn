@@ -223,7 +223,8 @@ mod tests {
         let mut log = Vec::new();
         let s = clip(&c, Sound::Courtesy, None, |l| log.push(l)).unwrap();
         assert_eq!(s.label, "COURTESY [INTERNAL]");
-        assert_eq!(log, ["READER: external file \"/x/sounds/missing.wav\" not found: use [INTERNAL]"]);
+        let file = c.sounds.dir.join("missing.wav");
+        assert_eq!(log, [format!("READER: external file \"{}\" not found: use [INTERNAL]", file.display())]);
         assert!(peak(&s.blocks[1]) > 10_000.0);
         assert!(clip(&c, Sound::Connect, None, |_| ()).is_none());
     }

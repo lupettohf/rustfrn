@@ -254,6 +254,7 @@ dependencies = [
  "frn-web",
  "getrandom",
  "libc",
+ "windows-sys",
 ]
 
 [[package]]
@@ -264,6 +265,7 @@ dependencies = [
  "chrono",
  "libc",
  "md-5",
+ "windows-sys",
 ]
 
 [[package]]
@@ -289,7 +291,6 @@ dependencies = [
  "getrandom",
  "hyper",
  "hyper-util",
- "libc",
  "serde_json",
  "sha2",
  "tokio",

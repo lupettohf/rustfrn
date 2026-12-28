@@ -2,7 +2,6 @@
 use crate::charset::Charset;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -39,7 +38,7 @@ pub fn escape(s: &str) -> String {
 
 fn open(path: &std::path::Path) -> std::io::Result<File> {
     // The log may contain addresses and e-mails: not world readable.
-    OpenOptions::new().append(true).create(true).mode(0o640).open(path)
+    crate::fsutil::shared_with_group(OpenOptions::new().append(true).create(true)).open(path)
 }
 
 impl Logger {
