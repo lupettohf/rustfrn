@@ -20,12 +20,13 @@ use windows_sys::{
         },
         Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ},
         System::{
+            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
             Console::{
                 GetStdHandle, SetConsoleCtrlHandler, SetStdHandle, CTRL_BREAK_EVENT, CTRL_C_EVENT, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
                 STD_OUTPUT_HANDLE,
             },
             Threading::{
-                CreateEventW, OpenEventW, OpenProcess, SetEvent, WaitForMultipleObjects, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+                CreateEventW, OpenEventW, GetCurrentProcess, OpenProcess, SetEvent, WaitForMultipleObjects, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
                 EVENT_MODIFY_STATE, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
             },
         },
@@ -76,6 +77,36 @@ pub fn send(pid: i32, signal: i32) -> std::io::Result<()> {
     let e = event(pid, signal)?;
     // SAFETY: the event is open.
     if unsafe { SetEvent(e.0) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// A script or program with its arguments, which never pass through a shell;
+/// for batch files they are made harmless.
+pub fn script_command(script: &Path, args: Vec<String>) -> std::process::Command {
+    // With `\` between folders, as batch files need it.
+    let script: std::path::PathBuf = script.components().collect();
+    let batch = script.extension().is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"));
+    let mut command = std::process::Command::new(script);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command.args(args.iter().map(|a| if batch { for_batch(a) } else { a.clone() }));
+    command
+}
+
+/// Batch files put their arguments into the command line as text, where these
+/// characters could start other programs. Names and messages come from others.
+fn for_batch(a: &str) -> String {
+    a.chars().map(|c| if c.is_control() || "\"%!^&|<>".contains(c) { '_' } else { c }).collect()
+}
+
+/// The memory we use, one line for each kind.
+pub fn memory() -> Vec<String> {
+    let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut m = PROCESS_MEMORY_COUNTERS { cb: size, ..Default::default() };
+    // SAFETY: the size is that of the structure.
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size) } == 0 {
+        return Vec::new();
+    }
+    let line = |name: &str, n: usize| format!("{name}:\t{:>8} kB", n / 1024);
+    vec![line("VmHWM", m.PeakWorkingSetSize), line("VmRSS", m.WorkingSetSize), line("VmData", m.PagefileUsage)]
 }
 
 static BITS: OnceLock<&'static AtomicU32> = OnceLock::new();
@@ -221,6 +252,21 @@ pub fn daemonize() -> std::io::Result<Daemon> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scripts_get_harmless_text() {
+        assert_eq!(for_batch("IU0ABC, Aldo (1)"), "IU0ABC, Aldo (1)");
+        assert_eq!(for_batch("a\"&calc|%PATH%^\n"), "a__calc__PATH___");
+        let d = std::env::temp_dir().join(format!("frn-bat {}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let bat = d.join("x.bat");
+        std::fs::write(&bat, "@echo off\r\necho [%~1][%~2]> \"%~dp0out.txt\"\r\n").unwrap();
+        let bat = bat.display().to_string().replace('\\', "/");
+        let args = vec!["Aldo Rossi".into(), "x&echo bad> \"%~dp0bad.txt\"".into()];
+        assert!(script_command(bat.as_ref(), args).status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(d.join("out.txt")).unwrap().trim(), "[Aldo Rossi][x_echo bad_ __~dp0bad.txt_]");
+        assert!(!d.join("bad.txt").exists() && !memory().is_empty());
+        std::fs::remove_dir_all(d).unwrap();
+    }
     #[test]
     fn events_reach_only_us() {
         static SEEN: AtomicU32 = AtomicU32::new(0);

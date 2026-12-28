@@ -1,6 +1,6 @@
 //! Writes data files and runs scripts away from the real-time path, in order.
-use frn_common::{fsutil, log::Logger};
-use std::{path::PathBuf, process::{Command, Stdio}, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, thread::JoinHandle, time::{Duration, Instant}};
+use frn_common::{fsutil, log::Logger, process::script_command};
+use std::{path::PathBuf, process::Stdio, sync::{atomic::{AtomicUsize, Ordering::Relaxed}, mpsc, Arc, Mutex}, thread::JoinHandle, time::{Duration, Instant}};
 
 pub enum Job {
     Save { path: PathBuf, data: Vec<u8>, ok: Option<String>, fail: &'static str, script: Option<Script>, bit: u8 },
@@ -95,12 +95,12 @@ fn run(s: Script, log: &Arc<Logger>) {
         log.log(&format!("EXEC: {} {}", s.program, args.join(" ")));
     }
     // An empty argument is passed as one blank, as scripts written for the original expect.
-    let args = s.args.iter().map(|a| if a.is_empty() { " " } else { a });
+    let args = s.args.iter().map(|a| if a.is_empty() { " ".into() } else { a.clone() }).collect();
     static RUNNING: AtomicUsize = AtomicUsize::new(0);
     if RUNNING.load(Relaxed) >= MAX_SCRIPTS {
         return log.error(&format!("EXEC: too many scripts are running, not started: {}", s.program));
     }
-    match Command::new(&s.program).args(args).stdin(Stdio::null()).spawn() {
+    match script_command(s.program.as_ref(), args).stdin(Stdio::null()).spawn() {
         Ok(mut c) => {
             RUNNING.fetch_add(1, Relaxed);
             let wait = move || {

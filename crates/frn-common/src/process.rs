@@ -4,7 +4,7 @@ use std::path::Path;
 #[cfg_attr(windows, path = "process/windows.rs")]
 #[cfg_attr(not(windows), path = "process/unix.rs")]
 mod system;
-pub use system::{alive, claim_pid, collect, daemonize, running, send, signal, Started};
+pub use system::{alive, claim_pid, collect, daemonize, memory, running, script_command, send, signal, Started};
 
 pub fn read_pid(path: &Path) -> Result<i32, String> {
     let t = std::fs::read_to_string(path).map_err(|e| {

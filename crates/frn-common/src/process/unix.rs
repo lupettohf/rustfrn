@@ -23,6 +23,30 @@ pub fn send(pid: i32, signal: i32) -> std::io::Result<()> {
     if unsafe { libc::kill(pid, signal) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
+/// A script or program with its arguments, which never pass through a shell.
+pub fn script_command(script: &Path, args: Vec<String>) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    let mut command = std::process::Command::new(script);
+    // Our threads may block signals, which would go on in the script.
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    command.args(args);
+    command
+}
+
+/// The memory we use, one line for each kind.
+pub fn memory() -> Vec<String> {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    status.lines().filter(|l| l.starts_with("Vm") || l.starts_with("Rss")).map(str::to_owned).collect()
+}
+
 /// Collects signals as bits, on a thread of its own; must run before other
 /// threads start, so that they inherit the mask.
 pub fn collect(bits: &'static AtomicU32) {

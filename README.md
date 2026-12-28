@@ -11,7 +11,7 @@ files and accept the original command lines.
 
 The [releases](https://github.com/lupettohf/rustfrn/releases) contain both programs for Linux on x86_64, arm64 and armv7 (Raspberry Pi 2 and
 later, 32 bit). They need glibc 2.35, as in Debian 12, Raspberry Pi OS 12 or Ubuntu 22.04, and
-the client needs ALSA (`libasound2`). The client is also there for Windows, see [below](#windows).
+the client needs ALSA (`libasound2`). Both are also there for Windows, see [below](#windows).
 
 To build them: `cargo build --release` (the client needs the ALSA development files). The
 programs are written to `target/release/`.
@@ -53,9 +53,10 @@ What behaves differently on purpose:
 
 ## Windows
 
-`frn-client.exe` runs on 64-bit Windows 10 and later and needs no installation. The program is not
-signed, so Windows warns before the first start. Put it into a folder of your own user account,
-because the configuration contains passwords.
+`frn-server.exe` and `frn-client.exe` run on 64-bit Windows 10 and later and need no installation. They
+are not signed, so Windows warns before the first start. Put them into a folder of your own user account,
+because the configuration contains passwords. For the server the Windows firewall must let its
+ports through.
 
 **Status:** new. Tested automatically and with sound in Wine, not yet with real sound cards, serial
 ports and CM108 chips on Windows.
@@ -70,9 +71,10 @@ Everything works as on Linux, except:
   `GPIO` do not exist.
 - Paths may contain `\` or `/`. A name without a folder in `PidFile` is a file in the current folder.
 - There are no signals: `ReopenLogSignal` has no meaning, `stop`, `reload` and `reopenlog` work.
-  Ctrl+C and closing the window end the client properly.
+  Ctrl+C and closing the window end the programs properly.
 - `daemon` runs without a window until you log off. To start it with the computer, make a task in the
-  Task Scheduler with *Run whether user is logged on or not* and `frn-client.exe run`.
+  Task Scheduler with *Run whether user is logged on or not* and `frn-client.exe run` or
+  `frn-server.exe run server.ini`.
 - Scripts are `.exe`, `.bat` or `.cmd` files. Batch files get `_` in place of `" % ! ^ & | < >`
   and control characters, because names and messages of others could start programs with them.
 

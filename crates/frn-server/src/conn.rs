@@ -53,7 +53,14 @@ fn slots() -> &'static Arc<Semaphore> {
     SLOTS.get_or_init(|| Arc::new(Semaphore::new(raise_file_limit().saturating_sub(100).max(50))))
 }
 
+/// Windows has no such limit; every connection needs memory, though.
+#[cfg(windows)]
+fn raise_file_limit() -> usize {
+    16_384
+}
+
 /// Every connection needs a descriptor: allow as many as the system lets us.
+#[cfg(not(windows))]
 fn raise_file_limit() -> usize {
     let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: both calls only use the structure passed to them.
@@ -97,6 +104,9 @@ pub fn bind(ip: IpAddr, port: u16, backlog: i32) -> io::Result<TcpListener> {
     if addr.is_ipv6() {
         s.set_only_v6(true)?;
     }
+    // On Windows this would let other programs take the port over; there it
+    // is not needed for a quick restart either.
+    #[cfg(not(windows))]
     s.set_reuse_address(true)?;
     s.set_nonblocking(true)?;
     s.bind(&addr.into())?;

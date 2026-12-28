@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{signal::unix::{signal, SignalKind}, sync::mpsc, task::JoinHandle};
+use tokio::{sync::mpsc, task::JoinHandle};
 
 pub fn start(r: &StartRequest) -> i32 {
     let fail = |code: i32, e: &str| {
@@ -242,7 +242,37 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
     log.log(&format!("Aborted: [{reason}]"));
 }
 
+/// Stop, reload and the like arrive as bits, see `process::collect`.
+#[cfg(windows)]
 fn spawn_signals(tx: &mpsc::Sender<Event>, reopen: i32, reload: i32) {
+    use frn_common::process::signal;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static BITS: AtomicU32 = AtomicU32::new(0);
+    process::collect(&BITS);
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let all: [(i32, fn() -> Event); 5] = [
+            (reopen, || Event::ReopenLog),
+            (reload, || Event::Reload),
+            (signal::TERM, || Event::Stop("SIGTERM")),
+            (signal::INT, || Event::Stop("SIGINT")),
+            (signal::QUIT, || Event::Stop("SIGQUIT")),
+        ];
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let set = BITS.swap(0, Ordering::AcqRel);
+            for (s, make) in all {
+                if set & 1 << s != 0 && tx.send(make()).await.is_err() {
+                    return;
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn spawn_signals(tx: &mpsc::Sender<Event>, reopen: i32, reload: i32) {
+    use tokio::signal::unix::{signal, SignalKind};
     let watch = |kind: SignalKind, make: fn() -> Event| {
         let tx = tx.clone();
         if let Ok(mut s) = signal(kind) {

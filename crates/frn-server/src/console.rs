@@ -12,7 +12,7 @@ use crate::{
     store::{load_owner, Rooms, MAX_NOTICE},
     sysman::{ManagerHandle, ToManager},
 };
-use frn_common::{chan::{put_str, Args}, charset::Charset, id::{is_valid_id, make_id}, value::format_time};
+use frn_common::{chan::{put_str, Args}, charset::Charset, id::{is_valid_id, make_id}, process, value::format_time};
 use std::{path::Path, sync::{atomic::Ordering::Relaxed, Arc}};
 
 enum Failure {
@@ -135,10 +135,7 @@ impl Hub {
                 OK
             }
             "00P" => lines([self.clients.len().to_string()]),
-            "00A" => {
-                let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-                lines(status.lines().filter(|l| l.starts_with("Vm") || l.starts_with("Rss")).map(str::to_owned))
-            }
+            "00A" => lines(process::memory()),
             "00Q" => {
                 [File::Mutes, File::Blocks, File::Admins, File::Modes, File::Rights, File::Notices]
                     .into_iter()

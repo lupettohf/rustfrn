@@ -81,7 +81,8 @@ features and wiring: https://github.com/JigenDaisuke/KV4P-FRN-Gateway (GPL-3.0: 
 - [x] Client: sound, serial ports, CM108, scripts, command line, web page
 - [x] Client tested in Wine: connection, all commands, voice both ways, PTT
 - [x] Security check of the new code for Windows
-- [ ] Client built and tested by GitHub on Windows, `.zip` in the releases
-- [ ] **Milestone commit + control check: client**
-- [ ] Server: the same
+- [x] Client built and tested by GitHub on Windows
+- [x] **Milestone commit + control check: client**
+- [x] Server: the same; tested in Wine with a Linux and a Windows client
+- [ ] `.zip` in the releases
 - [ ] **Milestone commit + control check: server**

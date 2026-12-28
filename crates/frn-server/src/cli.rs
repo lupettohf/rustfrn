@@ -4,11 +4,16 @@ use frn_common::{chan::{self, Args, ChanError}, charset::Charset, ini::Ini, proc
 use std::path::{Path, PathBuf};
 
 pub const REVISION: &str = "7348(2022-10-13)";
-pub const FULL_NAME: &str = "AlterFRN-Server-r7348(2022-10-13)-Linux-amd64";
+pub const FULL_NAME: &str = if cfg!(windows) {
+    "AlterFRN-Server-r7348(2022-10-13)-Windows-amd64"
+} else {
+    "AlterFRN-Server-r7348(2022-10-13)-Linux-amd64"
+};
 const HELP: &str = include_str!("help.txt");
 
 pub fn banner() -> String {
-    format!("FRNServer-console (Linux-amd64) revision {REVISION} [frn-server {}]", env!("CARGO_PKG_VERSION"))
+    let system = if cfg!(windows) { "Windows" } else { "Linux" };
+    format!("FRNServer-console ({system}-amd64) revision {REVISION} [frn-server {}]", env!("CARGO_PKG_VERSION"))
 }
 
 #[derive(Debug, Default, Clone)]
@@ -441,13 +446,12 @@ fn offline(cmd: &str, cfg: &Config) -> Option<i32> {
             Ok(p) if !process::running(&cfg.pid_file, p) => println!("ERROR: no process with PID={p}"),
             Ok(p) => {
                 let sig = match cmd {
-                    "stop" => libc::SIGTERM,
+                    "stop" => process::signal::TERM,
                     "reload" => cfg.reload_signal(),
                     _ => cfg.reopen_signal,
                 };
-                // SAFETY: plain signal delivery to a checked positive PID.
-                if unsafe { libc::kill(p, sig) } != 0 {
-                    println!("ERROR: {}", std::io::Error::last_os_error());
+                if let Err(e) = process::send(p, sig) {
+                    println!("ERROR: {e}");
                     return Some(3);
                 }
                 if cmd == "reload" {

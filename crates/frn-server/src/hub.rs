@@ -22,7 +22,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const BUILD: &str = "r7348(2022-10-13)-Linux-amd64-rust";
+pub const BUILD: &str =
+    if cfg!(windows) { "r7348(2022-10-13)-Windows-amd64-rust" } else { "r7348(2022-10-13)-Linux-amd64-rust" };
 pub const PARROT_CID: Cid = 0;
 pub const TICK: Duration = Duration::from_millis(500);
 

@@ -8,7 +8,7 @@ rustup toolchain install "$rust" --profile minimal -c clippy -t "$target" --no-s
 export RUSTUP_TOOLCHAIN="$rust" CARGO_BUILD_TARGET="$target"
 # Without the C library of Visual Studio as a separate installation.
 export RUSTFLAGS="-C target-feature=+crt-static"
-programs="-p frn-client"
+programs="-p frn-server -p frn-client"
 # shellcheck disable=SC2086
 {
     cargo clippy --locked -p frn-common -p frn-web $programs --all-targets -- -D warnings

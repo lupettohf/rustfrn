@@ -1,5 +1,5 @@
 //! `server.ini`.
-use frn_common::{charset::Charset, ini::Ini, value::*};
+use frn_common::{charset::Charset, ini::Ini, process::signal, value::*};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -235,7 +235,7 @@ impl Config {
             })
         };
         let mut ipver = s.str("IPVersion").and_then(|v| IpVersion::parse(&v)).unwrap_or(IpVersion::Both);
-        if !Path::new("/proc/net/if_inet6").exists() && ipver != IpVersion::V4 {
+        if ipver != IpVersion::V4 && !has_ipv6() {
             warnings.push("WARNING: IPv6 is not supported by the system; switching to IPv4 only".into());
             ipver = IpVersion::V4;
         }
@@ -401,8 +401,8 @@ impl Config {
             log_reopen: y.bool("LogReopenLog", true),
             log_data: y.bool("LogData", true),
             reopen_signal: match y.text("ReopenLogSignal").to_ascii_uppercase().as_str() {
-                "SIGUSR2" | "USR2" | "U2" | "1" => libc::SIGUSR2,
-                _ => libc::SIGUSR1,
+                "SIGUSR2" | "USR2" | "U2" | "1" => signal::USR2,
+                _ => signal::USR1,
             },
             networks_file: cwd.join(y.str("NetworksFileName").unwrap_or_else(|| "networks.cfg".into())),
             admins_file: file("AdminsFileName", "admins.dat"),
@@ -415,7 +415,7 @@ impl Config {
             intflags_file: cwd.join(y.str("IntFlagsFileName").unwrap_or_else(|| "intflags.cfg".into())),
             data_dir: data_dir.clone(),
             system_charset: charset(&y, "SystemCharsetName")?,
-            pid_file: Path::new("/var/run")
+            pid_file: if cfg!(windows) { cwd.clone() } else { "/var/run".into() }
                 .join(y.str("PidFile").unwrap_or_else(|| "frnserver.pid".into())),
             log_file: cwd.join(y.str("LogFile").unwrap_or_else(|| "frnserver.log".into())),
             data_change_script: y.str("DataChangeScript"),
@@ -440,12 +440,21 @@ impl Config {
 
     /// `reload` uses the other one of the two signals.
     pub fn reload_signal(&self) -> i32 {
-        if self.reopen_signal == libc::SIGUSR1 { libc::SIGUSR2 } else { libc::SIGUSR1 }
+        if self.reopen_signal == signal::USR1 { signal::USR2 } else { signal::USR1 }
     }
 
     pub fn charset_name(&self) -> &str {
         self.charset.as_ref().map_or("BIN", |c| c.name())
     }
+}
+
+#[cfg(windows)]
+fn has_ipv6() -> bool {
+    std::net::UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0)).is_ok()
+}
+#[cfg(not(windows))]
+fn has_ipv6() -> bool {
+    Path::new("/proc/net/if_inet6").exists()
 }
 
 #[cfg(test)]
@@ -463,7 +472,7 @@ mod tests {
         assert_eq!(c.room.max_speech_time, 10);
         assert_eq!((c.handshake_timeout, c.activity_timeout, c.command_port), (2, 8, 10023));
         assert!(!c.command_enabled && c.managers.is_empty());
-        assert_eq!(c.pid_file, Path::new("/var/run/frnserver.pid"));
+        assert_eq!(c.pid_file.file_name().unwrap(), "frnserver.pid");
     }
     #[test]
     fn errors_like_original() {
