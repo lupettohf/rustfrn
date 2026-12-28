@@ -1,0 +1,45 @@
+/* The colours of crates/frn-board/assets/page.css. */
+:root {
+  color-scheme: light dark;
+  --ground: oklch(95.6% .005 165);
+  --panel: oklch(99.2% .002 165);
+  --line: oklch(86.5% .008 165);
+  --field: oklch(59% .015 165);
+  --ink: oklch(24% .015 165);
+  --soft: oklch(45% .015 165);
+  --press: oklch(24% .015 165);
+  --on-press: oklch(98.5% .003 165);
+  --warn: oklch(46% .1 70);
+  --warn-tint: oklch(94.5% .055 85);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: oklch(19% .008 165);
+    --panel: oklch(23% .009 165);
+    --line: oklch(33% .011 165);
+    --field: oklch(55% .015 165);
+    --ink: oklch(93% .006 165);
+    --soft: oklch(74% .011 165);
+    --press: oklch(91% .006 165);
+    --on-press: oklch(20% .01 165);
+    --warn: oklch(83% .12 82);
+    --warn-tint: oklch(32% .05 80);
+  }
+}
+* { box-sizing: border-box; }
+html { font: 100%/1.5 system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif; background: var(--ground); color: var(--ink); }
+body { margin: 0; padding: clamp(1rem, 5vw, 4rem) 1rem; }
+main { max-width: 38rem; margin: auto; padding: clamp(1.1rem, 5vw, 2.25rem); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+header { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; }
+h1 { margin: 0; font-size: 1.5rem; font-weight: 650; letter-spacing: -.012em; }
+p { margin: 1rem 0; }
+ol { margin: 1.25rem 0; padding-left: 1.4rem; }
+li { margin: .5rem 0; padding-left: .3rem; }
+a { color: inherit; text-underline-offset: .2em; }
+.soft { color: var(--soft); margin-bottom: 0; }
+.warn { padding: .6rem .8rem; border-radius: 6px; background: var(--warn-tint); color: var(--warn); }
+select, button { font: inherit; color: inherit; min-height: 2.75rem; border-radius: 6px; }
+select { padding: 0 .6rem; border: 1px solid var(--field); background: var(--panel); }
+button { padding: 0 1.4rem; border: 0; background: var(--press); color: var(--on-press); font-weight: 600; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+esp-web-install-button { display: block; margin: 1.5rem 0; }

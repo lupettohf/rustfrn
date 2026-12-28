@@ -7,3 +7,5 @@
 /firmware/target/
 .embuild/
 /firmware/out/
+/dist/
+/site/

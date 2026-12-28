@@ -6,7 +6,7 @@ use crate::{
 };
 use alsa::{
     device_name::HintIter,
-    pcm::{Access, Format, HwParams, State, PCM},
+    pcm::{Access, Format, Frames, HwParams, State, PCM},
     Direction, ValueOr,
 };
 use std::{
@@ -172,7 +172,7 @@ fn open(s: &Stream, capture: bool, channels: u32) -> Result<Card, OpenError> {
     if !capture {
         let (buffer, _) = pcm.get_params().map_err(failed)?;
         let sw = pcm.sw_params_current().map_err(failed)?;
-        sw.set_start_threshold((buffer as i64 * 3 / 4).max(1)).map_err(failed)?;
+        sw.set_start_threshold((buffer * 3 / 4).max(1) as Frames).map_err(failed)?;
         pcm.sw_params(&sw).map_err(failed)?;
     }
     Ok(Card { pcm, channels: channels as usize })
@@ -470,7 +470,7 @@ impl<F: Fn(Event) -> bool> Worker<F> {
         }
         // A negative correction ends that much earlier.
         let early = (-self.cfg.out_delay).max(0) * i64::from(self.cfg.output.rate) / 1000;
-        while c.pcm.state() == State::Running && c.pcm.delay().is_ok_and(|n| n > early) {
+        while c.pcm.state() == State::Running && c.pcm.delay().is_ok_and(|n| n > early as Frames) {
             if Instant::now() > limit {
                 (self.emit)(Event::Dead);
                 break;

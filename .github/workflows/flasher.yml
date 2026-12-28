@@ -1,0 +1,47 @@
+# Puts the web flasher with the firmware of the latest release onto GitHub
+# Pages. It runs by itself after a release, and by hand after changes to the
+# page. Pages has to be switched on once: Settings, Pages, Source: GitHub Actions.
+#
+# It is not a part of build.yml because Pages accepts only the main branch,
+# not tags. A release made by a workflow does not start others, therefore
+# workflow_run.
+name: Web flasher
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+jobs:
+  deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/configure-pages@v6
+      - name: Fetch the firmware of the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --pattern 'frn-kv4p-*.tar.gz' --output firmware.tar.gz
+      - run: ci/site.sh firmware.tar.gz
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+        id: deploy

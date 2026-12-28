@@ -148,7 +148,7 @@ fn free_space(f: &File) -> Option<u64> {
     // valid descriptor.
     unsafe {
         let mut s: libc::statvfs = std::mem::zeroed();
-        (libc::fstatvfs(f.as_raw_fd(), &mut s) == 0).then(|| s.f_bavail * s.f_frsize)
+        (libc::fstatvfs(f.as_raw_fd(), &mut s) == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
     }
 }
 

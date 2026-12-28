@@ -9,7 +9,7 @@ set -e
 cd "$(dirname "$0")"
 [ ! -f ../_esp/env.sh ] || . ../_esp/env.sh
 export CARGO_TARGET_DIR=$PWD/target
-cargo build --release
+cargo build --locked --release
 T=target/xtensa-esp32-espidf/release
 mkdir -p out
 espflash save-image --chip esp32 --flash-size 4mb --partition-table partitions.csv "$T/frn-kv4p" out/frn-kv4p.bin

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>FRN for KV4P HT</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="page.css">
+<script src="page.js" defer></script>
+<script type="module" src="esp-web-tools/install-button.js"></script>
+</head>
+<body>
+<main>
+<header>
+<h1>FRN for KV4P HT</h1>
+<select id="lang" aria-label="Language"></select>
+</header>
+<p data-t="intro"></p>
+<p class="warn" data-t="status"></p>
+<ol>
+<li data-t="cable"></li>
+<li data-t="press"></li>
+<li data-t="erase"></li>
+<li data-t="setup"></li>
+</ol>
+<esp-web-install-button manifest="firmware/manifest.json">
+<button slot="activate"><span data-t="install"></span> <span id="version"></span></button>
+<p slot="unsupported" class="warn" data-t="browser"></p>
+<p slot="not-allowed" class="warn" data-t="https"></p>
+</esp-web-install-button>
+<p class="soft"><span data-t="original"></span> <a href="https://kv4p.com/firmware.html">kv4p.com</a></p>
+</main>
+</body>
+</html>

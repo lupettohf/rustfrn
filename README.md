@@ -9,8 +9,12 @@ files and accept the original command lines.
 | `frn-server` | `server.ini`, `networks.cfg`, `intflags.cfg` | `frn-server run server.ini` |
 | `frn-client` | `frnconsole.cfg.unix` | `frn-client run frnconsole.cfg.unix` |
 
-Build: `cargo build --release` (the client needs the ALSA development files). The programs
-are written to `target/release/`.
+The releases contain both programs for Linux on x86_64, arm64 and armv7 (Raspberry Pi 2 and
+later, 32 bit). They need glibc 2.35, as in Debian 12, Raspberry Pi OS 12 or Ubuntu 22.04, and
+the client needs ALSA (`libasound2`).
+
+To build them: `cargo build --release` (the client needs the ALSA development files). The
+programs are written to `target/release/`.
 
 `debug` prints the log to the terminal, `run` writes it to the log file, `daemon` goes to the
 background. `help` lists all commands. Both programs also have `reload`: it reads the
@@ -162,18 +166,23 @@ It does: rooms, backup server, voice both ways, CTCSS, time limits, room change 
 at the end of a transmission, station identification in Morse code, web page in four languages,
 updates over Wi-Fi.
 
-**Status:** tested in Espressif's emulator against `frn-server`, with a simulated VHF and UHF
-module, but not yet on a real board. See the list below.
+**Status:** experimental. Start, detection of the board, Wi-Fi, web page and connection to a server
+work on a real v1.5 board. Everything that needs the radio module has only been tested in
+Espressif's emulator, with a simulated VHF and UHF module. See the list below.
 
 ### Installing
 
-Connect the board by USB. With `./build.sh flash` in `firmware/`, or with the files from
-`firmware/out/` and [esptool](https://github.com/espressif/esptool):
+Connect the board by USB. The simplest way is the web flasher, on the GitHub Pages of this
+project. Or unpack `frn-kv4p-….tar.gz` from a release and use
+[esptool](https://github.com/espressif/esptool):
 
 ```
 esptool --chip esp32 erase-region 0xe000 0x2000
 esptool --chip esp32 write-flash 0x1000 bootloader.bin 0x8000 partitions.bin 0x10000 frn-kv4p.bin
 ```
+
+`frn-kv4p-…-update.bin` is for updates on the board's own page. From the source:
+`./build.sh flash` in `firmware/`.
 
 Do not erase the whole flash memory: the factory's description of the board is in it. The
 original firmware can be installed again at any time.
@@ -221,6 +230,21 @@ ESP-IDF is downloaded by the first build; the Rust toolchain comes from
 [espup](https://github.com/esp-rs/espup). `emulator.sh` builds the variant for the emulator, and
 `cargo run -p frn-board --example sim 8030 settings.txt` runs page and logic on a PC.
 Another board needs an entry in `crates/frn-board/src/board.rs`.
+
+## Releases
+
+`.github/workflows/build.yml` tests and builds everything on each change, with the scripts in
+`ci/`; they also run in any Ubuntu 22.04. For a release, set the same version in `Cargo.toml` and
+`firmware/Cargo.toml`, build once so that both `Cargo.lock` follow, commit, and push a tag:
+
+```
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The programs, the firmware and their checksums are then published, and `flasher.yml` puts the new
+firmware into the web flasher. For that, GitHub Pages has to be switched on once: *Settings*,
+*Pages*, *Source: GitHub Actions*.
 
 ## Safety
 

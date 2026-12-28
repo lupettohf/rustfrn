@@ -1,0 +1,93 @@
+# Tests and builds everything on each change. A tag such as v1.2.3 also
+# publishes the result as a release. The work is done by the scripts in ci/,
+# which run on any Ubuntu 22.04.
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag fits the version
+        if: github.ref_type == 'tag'
+        run: ci/version.sh "$GITHUB_REF_NAME"
+      - run: ci/setup.sh
+      - run: ci/test.sh
+
+  programs:
+    strategy:
+      matrix:
+        include:
+          - { machine: x86_64, runner: ubuntu-24.04 }
+          - { machine: arm64, runner: ubuntu-24.04-arm }
+          - { machine: armv7, runner: ubuntu-24.04-arm, setup: arm }
+    name: programs ${{ matrix.machine }}
+    runs-on: ${{ matrix.runner }}
+    # Its C library is old enough for Debian 12 and Raspberry Pi OS 12.
+    container: ubuntu:22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: ci/setup.sh ${{ matrix.setup }}
+      - run: ci/programs.sh ${{ matrix.machine }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.machine }}
+          path: dist/*
+          if-no-files-found: error
+
+  firmware:
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: ci/setup.sh
+      - run: ci/setup-esp.sh
+        env:
+          # Without it GitHub limits the requests of espup.
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: ci/firmware.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-firmware
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [test, programs, firmware]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes -- *
