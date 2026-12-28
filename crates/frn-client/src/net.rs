@@ -5,7 +5,7 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 pub use frn_common::proto::flag;
-use frn_common::{charset::Charset, proto::{self, Hello}};
+use frn_common::{charset::Charset, proto::{self, Hello}, value::ascii_host};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
@@ -131,16 +131,19 @@ pub fn error_text(e: &io::Error) -> String {
     }
 }
 
+const NOT_FOUND: &str = "Socket error: Host not found";
+
 fn dial(host: &str, port: u16, net: &Internet, limit: u64) -> Result<TcpStream, String> {
+    let host = ascii_host(host).ok_or(NOT_FOUND)?;
     let deadline = Instant::now() + Duration::from_secs(limit);
     let mut addrs: Vec<SocketAddr> =
-        (host, port).to_socket_addrs().map_err(|_| "Socket error: Host not found".to_owned())?.collect();
+        (host, port).to_socket_addrs().map_err(|_| NOT_FOUND)?.collect();
     let preferred = |a: &SocketAddr| a.is_ipv4() == net.prefer_ipv4;
     if net.only_preferred {
         addrs.retain(preferred);
     }
     addrs.sort_by_key(|a| !preferred(a));
-    let mut last = "Socket error: Host not found".to_owned();
+    let mut last = NOT_FOUND.to_owned();
     for a in addrs {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -174,6 +177,7 @@ fn through_proxy(s: &mut TcpStream, p: &Proxy, host: &str, port: u16) -> Result<
     let limit = Some(Duration::from_secs(p.connect_timeout));
     s.set_read_timeout(limit).map_err(|e| error_text(&e))?;
     s.set_write_timeout(limit).map_err(|e| error_text(&e))?;
+    let host = &ascii_host(host).ok_or(NOT_FOUND)?;
     match p.kind {
         ProxyType::None => Ok(()),
         ProxyType::Http => http_connect(s, p, host, port),

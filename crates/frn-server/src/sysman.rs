@@ -7,7 +7,7 @@ use crate::{
     proto::{clean, excerpt, packed_int, put_tag, tag, tags, Profile, BC, CT, DS, NN, ON},
     saver::{Job, Script},
 };
-use frn_common::{chan::put_str, charset::Charset, log::Logger};
+use frn_common::{chan::put_str, charset::Charset, log::Logger, value::ascii_host};
 use std::{
     collections::VecDeque,
     sync::{atomic::{AtomicI64, Ordering::Relaxed}, Arc},
@@ -207,6 +207,7 @@ impl Link {
         let limit = Duration::from_secs(self.cfg.connect_timeout as u64);
         let host = (self.cfg.address.as_str(), self.cfg.port);
         self.say(1, &format!("Connecting to: {}:{}", host.0, host.1));
+        let host = (ascii_host(host.0).ok_or("Connect error: Host not found")?, host.1);
         timeout(limit, async {
             let mut addrs: Vec<_> =
                 tokio::net::lookup_host(host).await.map_err(|e| format!("Connect error: {e}"))?.collect();

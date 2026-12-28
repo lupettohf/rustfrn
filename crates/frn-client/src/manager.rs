@@ -1,6 +1,6 @@
 //! Requests to the FRN System Manager: a new account password or a dynamic one.
 use crate::{config::Config, net};
-use frn_common::proto::{push_fields, push_tlv};
+use frn_common::{proto::{push_fields, push_tlv}, value::ascii_host};
 use std::io::{BufRead, BufReader, Read, Write};
 
 pub enum Outcome {
@@ -62,7 +62,7 @@ pub fn request(c: &Config, register: bool) -> Result<Outcome, (String, i32)> {
         push_fields(&mut o, |s| a.charset.encode(s), &[
             ("EA", &a.email, 100),
             ("PW", &a.password, 100),
-            ("Sr", &t.address, 255),
+            ("Sr", &ascii_host(&t.address).unwrap_or_default(), 255),
             ("Pt", &port, 5),
         ]);
         o.extend(b"<U8TF>");

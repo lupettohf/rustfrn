@@ -42,8 +42,10 @@ What behaves differently on purpose:
 - Errors of the originals are not repeated: `adminsfilename`, `managers` and `disconnectmanaddr` do
   what the help says, a file with one bad line does not stop the server, and an old PID file does
   not prevent the start.
-- Not supported: `getvar`, `setvar`, `vars` and `showcmds` of the client, and server names with
-  letters outside ASCII (write them in their `xn--` form).
+- The original client knows the words `getvar`, `setvar`, `vars` and `showcmds`, but they do nothing
+  there: it refuses the first three as wrong commands and crashes at the last. This client refuses
+  all four.
+- Capital letters outside ASCII in server names work; the originals encode them wrongly.
 
 ## Web interface
 

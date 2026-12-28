@@ -112,6 +112,73 @@ pub fn yes_no(b: bool) -> &'static str {
     }
 }
 
+/// A host name as DNS wants it: labels with letters outside ASCII in their
+/// `xn--` form. None if there cannot be such a name.
+pub fn ascii_host(host: &str) -> Option<String> {
+    if host.is_ascii() {
+        return Some(host.to_owned());
+    }
+    let label = |l: &str| {
+        let l = if l.is_ascii() { l.to_owned() } else { format!("xn--{}", punycode(&l.to_lowercase())?) };
+        (1..=63).contains(&l.len()).then_some(l)
+    };
+    let labels: Option<Vec<_>> = host.split('.').map(label).collect();
+    labels.map(|l| l.join(".")).filter(|h| h.len() <= 253)
+}
+
+/// RFC 3492, for a single label.
+fn punycode(label: &str) -> Option<String> {
+    const BASE: u32 = 36;
+    let chars: Vec<u32> = label.chars().map(u32::from).collect();
+    // More than fits in a label anyway, and nothing can overflow below.
+    if chars.len() > 63 {
+        return None;
+    }
+    let mut out: String = label.chars().filter(char::is_ascii).collect();
+    let basic = out.len() as u32;
+    let mut done = basic;
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias) = (128, 0, 72);
+    while (done as usize) < chars.len() {
+        let next = *chars.iter().filter(|c| **c >= n).min()?;
+        delta += (next - n) * (done + 1);
+        n = next;
+        for &c in &chars {
+            if c < n {
+                delta += 1;
+            }
+            if c != n {
+                continue;
+            }
+            let mut q = delta;
+            for k in (BASE..).step_by(BASE as usize) {
+                let t = k.saturating_sub(bias).clamp(1, 26);
+                let digit = if q < t { q } else { t + (q - t) % (BASE - t) };
+                out.push(char::from(if digit < 26 { b'a' + digit as u8 } else { b'0' + digit as u8 - 26 }));
+                if q < t {
+                    break;
+                }
+                q = (q - t) / (BASE - t);
+            }
+            let mut d = if done == basic { delta / 700 } else { delta / 2 };
+            d += d / (done + 1);
+            let mut k = 0;
+            while d > 455 {
+                d /= BASE - 1;
+                k += BASE;
+            }
+            bias = k + BASE * d / (d + 38);
+            delta = 0;
+            done += 1;
+        }
+        delta += 1;
+        n += 1;
+    }
+    Some(out)
+}
+
 pub fn is_valid_email(s: &str) -> bool {
     let Some((user, host)) = s.split_once('@') else { return false };
     !user.is_empty()
@@ -126,6 +193,26 @@ pub fn is_valid_email(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_names() {
+        // As the original server announces them.
+        for (a, b) in [
+            ("bücher.example", "xn--bcher-kva.example"),
+            ("BÜCHER.example", "xn--bcher-kva.example"),
+            ("радио.рф", "xn--80aimyg.xn--p1ai"),
+            ("straße.de", "xn--strae-oqa.de"),
+            ("日本.jp", "xn--wgv71a.jp"),
+            ("ünï-ab.x.ö", "xn--n-ab-5pa0f.x.xn--nda"),
+            ("ESEMPIO.It", "ESEMPIO.It"),
+            ("::1", "::1"),
+        ] {
+            assert_eq!(ascii_host(a).as_deref(), Some(b));
+        }
+        for bad in ["a..ü.de", &"ü".repeat(70), &"\u{10ffff}".repeat(63), &"ü.".repeat(200)] {
+            assert_eq!(ascii_host(bad), None);
+        }
+    }
+
     #[test]
     fn times() {
         assert_eq!(parse_time("1y"), Some(31_556_736));

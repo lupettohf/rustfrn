@@ -4,6 +4,7 @@ use frn_common::{
     chan::Args,
     gsm::BLOCK_BYTES,
     proto::{self, clean, flag, hex2, tag, Hello},
+    value::ascii_host,
 };
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -335,8 +336,9 @@ fn write(mut s: Shared, rx: &Receiver<Vec<u8>>) {
 }
 
 fn dial(to: &(String, u16)) -> Result<TcpStream, &'static str> {
-    let mut l: Vec<SocketAddr> =
-        (to.0.as_str(), to.1).to_socket_addrs().map_err(|_| "The name of the server is unknown")?.collect();
+    const UNKNOWN: &str = "The name of the server is unknown";
+    let host = ascii_host(&to.0).ok_or(UNKNOWN)?;
+    let mut l: Vec<SocketAddr> = (host, to.1).to_socket_addrs().map_err(|_| UNKNOWN)?.collect();
     l.sort_by_key(SocketAddr::is_ipv6);
     let s = l.iter().take(3).find_map(|a| TcpStream::connect_timeout(a, Duration::from_secs(8)).ok());
     let s = s.ok_or("The server does not answer")?;

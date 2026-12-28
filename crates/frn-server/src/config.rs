@@ -249,6 +249,10 @@ impl Config {
         {
             return Err(format!("Invalid present server address: [{present_address}]"));
         }
+        let ascii = |a: String| ascii_host(&a).ok_or(format!("Invalid present server address: [{a}]"));
+        let present_address = ascii(present_address)?;
+        let backup = s.text("BackupServerAddress");
+        let backup_address = ascii_host(&backup).ok_or(format!("Invalid backup server address: [{backup}]"))?;
         let mut listen: Vec<_> = s
             .text("ListenServerPorts")
             .split_whitespace()
@@ -328,7 +332,7 @@ impl Config {
                 email,
                 password,
                 server_version: m.int("ServerVersion", server_version, 1, 9_999_999),
-                present_address: m.str("PresentServerAddress").unwrap_or_else(|| present_address.clone()),
+                present_address: m.str("PresentServerAddress").map_or(Ok(present_address.clone()), ascii)?,
                 present_port: m
                     .str("PresentServerPort")
                     .and_then(|v| parse_port(&v))
@@ -369,7 +373,7 @@ impl Config {
             server_version,
             last_client_version: s.int("LastClientVersion", 2_014_004, 1, 9_999_999),
             listen,
-            backup_address: s.text("BackupServerAddress"),
+            backup_address,
             backup_port,
             charset: charset(&s, "ServerCharsetName")?,
             default_country: s.text("DefaultCountry"),
