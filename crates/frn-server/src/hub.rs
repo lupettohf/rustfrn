@@ -253,6 +253,8 @@ pub struct Hub {
     pub stopping: Option<&'static str>,
     /// Work for the main loop after a configuration change.
     pub rebind: bool,
+    /// Client ports that could not be opened, with the reason.
+    pub closed_ports: Vec<String>,
     pub resync_managers: bool,
     pub refresh_web: bool,
     /// Data files that differ from what is in memory, one bit each.
@@ -354,6 +356,7 @@ impl Hub {
             hugesound: Vec::new(),
             stopping: None,
             rebind: false,
+            closed_ports: Vec::new(),
             resync_managers: false,
             refresh_web: false,
             unsaved: 0,

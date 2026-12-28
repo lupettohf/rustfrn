@@ -73,6 +73,8 @@ pub fn refresh(running: &mut Option<Handle>, cfg: &WebConfig, app: impl FnOnce()
         let mut same = cfg.clone();
         same.password_hash.clone_from(&h.cfg.password_hash);
         same.api = h.cfg.api.clone();
+        // The end of the setup must not log anybody out.
+        same.setup = h.cfg.setup;
         if let Some(w) = h.web.get().filter(|w| same == h.cfg && (cfg.password_hash.is_some() || !w.auth.has_own_password())) {
             if let Some(p) = &cfg.password_hash {
                 w.auth.replace_hash(p);

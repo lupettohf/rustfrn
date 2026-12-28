@@ -86,3 +86,11 @@ features and wiring: https://github.com/JigenDaisuke/KV4P-FRN-Gateway (GPL-3.0: 
 - [x] Server: the same; tested in Wine with a Linux and a Windows client
 - [ ] `.zip` in the releases
 - [ ] **Milestone commit + control check: server**
+
+## 10. Easier start (decided 2026-12-28)
+- [x] Sound cards, serial ports and CM108 chips are found and offered as lists on the web page
+- [x] `setup` command and assistant on the web page for client and server
+- [x] Every choice on the settings pages is checked against what the programs understand
+- [x] Tests: from an empty folder to a connected client, languages, phone, Windows
+- [x] Security check of the new code
+- [x] **Milestone commit + control check**

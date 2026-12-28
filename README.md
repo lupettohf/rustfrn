@@ -16,6 +16,41 @@ the client needs ALSA (`libasound2`). Both are also there for Windows, see [belo
 To build them: `cargo build --release` (the client needs the ALSA development files). The
 programs are written to `target/release/`.
 
+### First start
+
+`frn-client setup` or `frn-server setup server.ini` is for everybody who has no configuration yet. It
+writes one (the client next to the program, the server into the current folder) and prints the address
+of a web page and its password. The page leads through the rest: station, account, sound card and radio
+control; or owner, rooms and system manager. Until that is finished, the client connects nowhere and
+the server lets nobody in.
+
+On Windows, double-click `setup-client.cmd` or `setup-server.cmd`, afterwards `start-client.cmd` or
+`start-server.cmd`. The window has to stay open.
+
+A configuration that is already complete stays as it is. The same page is always there under
+*Settings*, *Setup assistant*.
+
+On a computer without a screen, such as a Raspberry Pi, open the page from another one through SSH:
+`ssh -L 8022:127.0.0.1:8022 user@address` (server: 8024), then `http://127.0.0.1:8022` there.
+
+### Sound cards and radio interfaces
+
+The web page lists what is connected: sound cards, serial ports, and CM108 chips and compatible ones
+(C-Media, SSS, All-In-One-Cable). It only reads their names, because opening a serial port can switch a
+transmitter on. `frn-client audio` and `frn-client radio` show the same in the terminal. On Linux a
+user needs permission for them:
+
+- sound and serial ports: `sudo usermod -aG audio,dialout $USER`, then log in again. On Arch Linux the
+  second group is called `uucp`.
+- CM108: put this line into `/etc/udev/rules.d/99-cm108.rules`, then connect the device again
+  (SSS: `0c76`, All-In-One-Cable: `1209` instead of `0d8c`):
+
+```
+KERNEL=="hidraw*", ATTRS{idVendor}=="0d8c", MODE="0660", GROUP="audio"
+```
+
+### Commands
+
 `debug` prints the log to the terminal, `run` writes it to the log file, `daemon` goes to the
 background. `help` lists all commands. Both programs also have `reload`: it reads the
 configuration files again and applies them without a restart; if anything in them is invalid,
@@ -111,6 +146,7 @@ WebAllowUnsafeSettings=No
 | `WebTrustedProxies` | IP addresses of proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed |
 | `WebHttps` | `Yes` if the outside is always HTTPS, for proxies that do not send `X-Forwarded-Proto` |
 | `WebAllowUnsafeSettings` | `Yes` lets the pages change settings that name programs, files or the command channel. Whoever has the password can then run programs on this machine |
+| `WebSetup` | `Yes` while the setup is not finished; written by the program |
 | `WebPasswordHash` | written by the program. Password forgotten: delete this line, then `reload`; a new first password is made |
 
 These keys can only be changed in the file.

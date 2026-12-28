@@ -168,6 +168,16 @@ impl Hub {
                 Ok(json!({ "groups": server_table().describe(self.cfg.web.allow_unsafe, get), "file": self.cfg.path.display().to_string() }))
             }
             "save_settings" => self.save_settings(&a["changes"]),
+            "finish_setup" => {
+                if self.cfg.web.setup {
+                    self.edit_config(|ini| {
+                        frn_web::setup::finish(ini);
+                        Ok(())
+                    })?;
+                    self.log.log("Web interface: the setup is finished");
+                }
+                Ok(json!({}))
+            }
             "save_room" => self.save_room(a),
             "delete_room" => {
                 let name = self.web_room(a).map(|i| self.rooms[i].cfg.name.clone())?;
@@ -362,6 +372,7 @@ impl Hub {
             .collect();
         json!({
             "uptime": self.started.elapsed().as_secs(), "version": crate::cli::FULL_NAME, "pid": std::process::id(),
+            "setup": self.cfg.web.setup, "closed_ports": self.closed_ports,
             "address": self.cfg.present_address, "port": self.cfg.present_port,
             "connections": self.clients.len(), "max": self.cfg.max_total_connections,
             "rooms": rooms, "managers": managers,
@@ -388,10 +399,18 @@ impl Hub {
     // ---- settings
 
     fn save_settings(&mut self, changes: &Value) -> Answer {
+        let allow = self.cfg.web.allow_unsafe;
+        let answer = self.edit_config(|ini| server_table().change(ini, changes, allow, &[]))?;
+        self.log.log("Web interface: settings changed");
+        Ok(answer)
+    }
+
+    /// Changes the file and applies it. If that fails, the file stays as it was.
+    fn edit_config(&mut self, change: impl FnOnce(&mut Ini) -> Result<(), String>) -> Answer {
         let _file = file_lock(&self.cfg.path);
         let path = self.cfg.path.clone();
         let mut ini = Ini::load(&path).map_err(|e| e.to_string())?;
-        server_table().change(&mut ini, changes, self.cfg.web.allow_unsafe, &[])?;
+        change(&mut ini)?;
         let new = Config::from_ini(&ini, &path)?;
         // Things that are merely ignored at start are mistakes here.
         if let Some(w) = new.warnings.iter().find(|w| w.starts_with("ERROR") && !self.cfg.warnings.contains(w)) {
@@ -405,7 +424,6 @@ impl Hub {
         let old = std::fs::read(&path).map_err(|e| e.to_string())?;
         ini.save(&path).map_err(|e| format!("{} could not be saved: {e}", path.display()))?;
         let notes = self.reload_or_restore(&path, &old)?;
-        self.log.log("Web interface: settings changed");
         Ok(json!({ "notes": notes }))
     }
 
@@ -507,6 +525,16 @@ fn utf8(b: Vec<u8>, file: &std::path::Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choices_are_understood() {
+        let read = |section: &str, key: &str, v: &str| {
+            let mut ini = Ini::parse("[Server]\nPresentServerPort=10024\nServerOwnerEMail=o@b.it\n[Manager]\nManagerEnabled=Yes\nManagerAuthPassword=x\n");
+            ini.set(section, key, v).unwrap();
+            format!("{:?}", Config::from_ini(&ini, std::path::Path::new("/x/server.ini")))
+        };
+        assert_eq!(server_table().misread(read), [""; 0]);
+    }
 
     #[test]
     fn tables_name_real_settings() {

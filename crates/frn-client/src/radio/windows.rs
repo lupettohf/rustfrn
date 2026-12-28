@@ -1,5 +1,5 @@
 //! Serial ports (`COM3`) and the HID part of CM108 sound chips.
-use super::Line;
+use super::{Found, Line};
 use std::{
     collections::HashMap,
     io::{Error, Result},
@@ -153,7 +153,7 @@ fn chips() -> Vec<String> {
 }
 
 /// Devices for the configuration, as far as they can be found.
-pub fn list() -> Vec<String> {
+pub fn list() -> Vec<Found> {
     let mut b = vec![0u16; 65_536];
     // SAFETY: the length is that of the buffer.
     let n = unsafe { QueryDosDeviceW(null(), b.as_mut_ptr(), b.len() as u32) } as usize;
@@ -163,11 +163,12 @@ pub fn list() -> Vec<String> {
         .filter(|s| s.starts_with("COM") && device(false, s, "".as_ref()).is_some())
         .collect();
     ports.sort_by_key(|p| (p.len(), p.clone()));
-    let mut out: Vec<String> = ports.into_iter().map(|p| format!("COM:{p}")).collect();
+    let found = |name: String, label: String| Found { names: vec![name], label, allowed: true };
+    let mut out: Vec<Found> = ports.into_iter().map(|p| found(format!("COM:{p}"), String::new())).collect();
     for (i, p) in chips().iter().enumerate() {
         // \\?\hid#vid_0d8c&pid_000c&mi_03#7&1a2b3c4d&0&0000#{...}
         let name = p.split('#').nth(1).unwrap_or(p).to_ascii_uppercase();
-        out.push(format!("CM108:{} ({name})", i + 1));
+        out.push(found(format!("CM108:{}", i + 1), name));
     }
     out
 }

@@ -22,6 +22,7 @@ Commands:
      example: checkinput VOX:250
      example: checkinput CM108:/dev/hidraw0:VOLDN
      example: checkinput CTRL:CTRL
+ setup [config] - first start: makes a configuration file and shows the web page that fills it in
  debug [config] - run program with output to stdout
  run [config] - run program with output to log file
  daemon [config] - run program as daemon with output to log file

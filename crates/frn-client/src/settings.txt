@@ -32,7 +32,7 @@ ConnectOnStart | bool | Yes | Connect when the program starts |
 
 = Protocol
 ~ProtoMessagesFromServer | bool | No | Receive text messages |
-~ProtoListFormat | choice NONE,NOLIST,COUNT,FULL,0,1,2=Do not receive / DIFFERENCE,DIFF,3=Receive | NONE | List of the people in the room | Needed to see and moderate them here.
+~ProtoListFormat | choice NONE,NOLIST,COUNT,FULL,0,1,2=Do not receive / DIFF,DIFFERENCE,DIFFERENCIAL,3=Receive | NONE | List of the people in the room | Needed to see and moderate them here.
 ~ProtoSpeakerInfo | bool | No | Details of the speaker |
 ~ProtoShortFrames | bool | No | Short audio frames | Less delay if the server supports them.
 ~ProtoClientVersion | bool | Yes | Tell the server this program's version |

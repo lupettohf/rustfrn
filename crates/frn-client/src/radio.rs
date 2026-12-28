@@ -12,6 +12,18 @@ mod system;
 pub use system::list as found;
 use system::Port;
 
+/// A device on this computer that can be connected to a radio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    /// The beginnings of a wire that mean it, such as `COM:/dev/ttyUSB0`; the
+    /// best one comes first.
+    pub names: Vec<String>,
+    /// What the maker calls it.
+    pub label: String,
+    /// This program may use it.
+    pub allowed: bool,
+}
+
 /// Wires of a serial port.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Line {
@@ -238,6 +250,9 @@ impl Wire {
 
     pub fn describe(&self) -> String {
         format!("{}: {}", self.text, if self.failed { "OFF" } else { "ON" })
+    }
+    pub fn is_broken(&self) -> bool {
+        self.failed
     }
     pub fn vox(&self) -> Option<f32> {
         match self.kind {

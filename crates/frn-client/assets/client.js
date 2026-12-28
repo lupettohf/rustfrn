@@ -1,13 +1,99 @@
-import { client, describe, head, h, tr, icon, call, act, ask, field, duration, menu, table, messages, air, run, link, span, when, Settings } from './ui.js';
+import { client, describe, head, h, tr, icon, call, act, ask, field, duration, menu, table, messages, message, air, run, link, span, when, Settings, Assistant, assistantLink, toast } from './ui.js';
 
-const settings = new Settings({ load: () => call('settings'), save: (changes) => call('save_settings', { changes }), devices: () => call('devices') });
+// ---- devices of the computer
+
+let found, asked = 0;
+/** Looks again every few seconds, so that what is plugged in turns up. */
+async function look(now) {
+  if (!now && Date.now() - asked < 5000) return;
+  asked = Date.now();
+  found = await call('devices');
+}
+
+const OTHER = '\n';
+const free = new Set(); // settings that are typed instead of chosen
+const plainName = (n) => n.replace(/^(ALSA|MME):/, '').replace(/ \(hw:[\d,]+\)/, '');
+
+function choose(s, common, editor, groups, chosen, onchange) {
+  const option = ([v, text]) => h('option', { value: v, selected: v === chosen }, text);
+  const change = (ev) => {
+    if (ev.target.value === OTHER) { free.add(editor.id(s)); editor.redraw(); } else onchange(ev.target.value);
+  };
+  return h('select', { ...common, onchange: change }, groups.map(([label, list]) => (label ? h('optgroup', { label }, list.map(option)) : list.map(option))),
+    h('option', { value: OTHER }, tr('Other…')));
+}
+/** Free text, with a way back to the list. */
+function typed(s, now, common, editor) {
+  return h('div.value.parts', null, h('input', { ...common, value: now ?? '', placeholder: s.help, onchange: (ev) => editor.set(s, ev.target.value.trim()) }),
+    h('button', { type: 'button', onclick: () => { free.delete(editor.id(s)); editor.redraw(); } }, tr('List')));
+}
+
+function devicePicker(s, now, common, editor) {
+  if (!found) return null;
+  if (free.has(editor.id(s))) return typed(s, now, common, editor);
+  const list = found[s.key.startsWith('In') ? 'input' : 'output'];
+  // The number of a card may have changed since.
+  const same = now && (list.find((d) => d.name === now) || list.find((d) => d.name.includes(' (hw:') && plainName(d.name) === plainName(now)));
+  const label = (d) => {
+    const n = plainName(d.name);
+    if (d.kind === 'system' && n === 'default') return tr('Default device of the system');
+    return list.filter((o) => plainName(o.name) === n).length > 1 ? d.name.replace(/^\w+:/, '') : n;
+  };
+  const group = (kind, title) => {
+    const l = list.filter((d) => d.kind === kind).map((d) => [d === same ? now : d.name, label(d)]);
+    return l.length ? [[title, l]] : [];
+  };
+  return choose(s, common, editor, [
+    now ? (same ? null : [tr('Set, but not found now'), [[now, plainName(now)]]]) : [null, [['', tr('Not set')]]],
+    ...group('usb', tr('USB sound cards')), ...group('card', tr('Sound cards')), ...group('system', tr('System')),
+  ].filter(Boolean), now ?? '', (v) => editor.set(s, v));
+}
+
+const WIRES = { COM: { out: ['RTS', 'DTR'], in: ['CTS', 'DCD', 'DSR', 'RING'] }, CM108: { out: ['GPIO3', 'GPIO1', 'GPIO2', 'GPIO4'], in: ['VOLDN', 'VOLUP'] } };
+const FULL = 32767; // loudness of VOX: from 0 to this
+const shortPort = (n) => n.replace(/^COM:(\/dev\/)?/, '').replace(/^CM108:(\/dev\/)?(\d+$)?/, (_, dev, n_) => (n_ ? `CM108 ${n_}` : '')).replace(/^serial\/by-id\//, '');
+/** `COM:/dev/ttyUSB0:RTS:N` in its parts, if it is one that the list can show. */
+function wire(text) {
+  const [, port, kind, line, mode = ''] = /^((COM|CM108):[^:;\\]+):(\w+)(?::(\w*))?$/i.exec(text) || [];
+  if (port) return { port, kind: kind.toUpperCase(), line: line.toUpperCase(), reversed: /^(i|1)/i.test(mode) };
+  const vox = /^VOX:(\d+)(:|$)/i.exec(text);
+  return vox && { vox: Number(vox[1]) };
+}
+const portName = (p) => shortPort(p.names.at(-1));
+const portLabel = (p) => [p.label || portName(p), p.label && portName(p), !p.allowed && tr('no permission')].filter(Boolean).join(', ');
+
+function wirePicker(s, now, common, editor) {
+  if (!found) return null;
+  const w = now ? wire(now) : {}, dir = s.key === 'COS' ? 'in' : 'out';
+  if (!w || (w.vox && s.key !== 'COS') || free.has(editor.id(s))) return typed(s, now, common, editor);
+  const groups = found.ports.map((p) => {
+    // Keep the name that is set if the port has several.
+    const name = p.names.includes(w.port) ? w.port : p.names[0], kind = name.split(':')[0];
+    const lines = WIRES[kind][dir];
+    const all = name === w.port && !lines.includes(w.line) ? [...lines, w.line] : lines;
+    return [portLabel(p), all.map((l) => [`${name}:${l}`, `${portName(p)}: ${l}`])];
+  });
+  if (w.port && !found.ports.some((p) => p.names.includes(w.port))) groups.unshift([tr('Set, but not found now'), [[`${w.port}:${w.line}`, `${shortPort(w.port)}: ${w.line}`]]]);
+  const first = [['', tr('Not used')], ...(s.key === 'COS' ? [['VOX', tr('By loudness (VOX)')]] : [])];
+  const chosen = w.port ? `${w.port}:${w.line}` : w.vox ? 'VOX' : '';
+  const loud = (percent) => `VOX:${Math.max(1, Math.min(FULL, Math.round(percent * FULL / 100)))}:VOX:N`;
+  return h('div.value.parts', null,
+    choose(s, common, editor, [[null, first], ...groups], chosen, (v) => editor.set(s, v === 'VOX' ? loud(5) : v && `${v}:${w.reversed ? 'I' : 'N'}`)),
+    w.port ? h('label.check', null, h('input', { type: 'checkbox', checked: w.reversed, 'data-key': `${common['data-key']}r`, onchange: (ev) => editor.set(s, `${chosen}:${ev.target.checked ? 'I' : 'N'}`) }), tr('Reversed')) : null,
+    w.vox ? [h('span', null, tr('from')), h('input', { type: 'text', inputmode: 'decimal', 'aria-label': tr('Loudness in percent'), 'data-key': `${common['data-key']}v`, value: String(Math.round(w.vox * 1000 / FULL) / 10),
+      onchange: (ev) => { const n = Number(ev.target.value.replace(',', '.')); if (n > 0) editor.set(s, loud(n)); } }), h('span.unit', null, '%')] : null);
+}
+
+const editor = () => new Settings({ load: () => call('settings'), save: (changes) => call('save_settings', { changes }), pickers: { device: devicePicker, wire: wirePicker } });
+const settings = editor();
 
 const lamp = (s) => (s.transmitting ? 'tx' : s.state === 'online' ? 'rx' : s.work ? 'warn' : null);
 
 function side(s, at) {
   const item = (name, shape, text, extra) => h('a', { href: name ? link(name) : '#/', 'aria-current': at === name ? 'page' : null }, icon(shape), h('span', null, text), extra);
   return h('nav.nav', { 'aria-label': tr('Station') },
-    item('', 'radio', tr('Station'), h('i.lamp', { class: lamp(s), 'aria-hidden': 'true' })),
+    s.setup ? h('a', { href: link('setup'), 'aria-current': !at || at === 'setup' ? 'page' : null }, icon('radio'), h('span', null, tr('Setup')))
+      : item('', 'radio', tr('Station'), h('i.lamp', { class: lamp(s), 'aria-hidden': 'true' })),
     s.rank > 0 ? item('moderation', 'people', tr('Moderation')) : null);
 }
 
@@ -30,9 +116,25 @@ function onAir(s) {
   return air({ what: s.state === 'online' ? s.room : c.text, who: s.state === 'online' ? (s.carrier ? tr('Signal on the radio') : tr('Quiet')) : tr('Off the air'), from: c.place });
 }
 
+/** What keeps the station from working, and where to change it; or only what belongs to one step. */
+function problems(s, only) {
+  return [
+    s.problem && s.state !== 'online' && ['server', message(s.problem)],
+    s.sound_problem && ['sound', tr('Sound: {0}', message(s.sound_problem))],
+    s.broken.length > 0 && ['radio', tr('The device for {0} does not respond.', s.broken.join(', '))],
+  ].filter((p) => p && (!only || p[0] === only)).map(([step, text]) => h('p.note.bad', { role: 'status' }, h('span.grow', null, text),
+    only ? null : h('a', { href: link('setup', step) }, tr('Change'))));
+}
+
+const meter = (s) => {
+  const percent = Math.round(Math.min(s.level, 100));
+  return h('div.field', null, h('span', null, tr('Sound from the receiver')),
+    h('progress.meter', { max: 100, value: percent, class: percent > 95 ? 'loud' : null, 'aria-label': tr('Sound from the receiver') }));
+};
+const signal = (s) => h('span.tag', { class: s.ptt_on ? 'tx' : s.carrier ? 'rx' : null }, s.ptt_on ? tr('transmitter on') : s.carrier ? tr('signal') : tr('no signal'));
+
 function station(s) {
   const c = connection(s);
-  const percent = Math.round(Math.min(s.level, 100));
   const toggle = (label, help, on, method, disabled) => h('label.check', null, h('input.switch', { type: 'checkbox', role: 'switch', checked: on, disabled, onchange: (ev) => act(() => call(method, { on: ev.target.checked })) }),
     h('span', null, label, help ? h('div.soft.small', null, help) : null));
   const people = s.clients.map((p) => h('tr', { 'data-key': p.id, class: s.receiving?.id === p.id ? 'rx' : null },
@@ -46,15 +148,14 @@ function station(s) {
           h('button', { type: 'button', onclick: () => act(() => call('work', { on: false })) }, tr('Disconnect'))]
           : h('button.main', { type: 'button', onclick: () => act(() => call('work', { on: true })) }, tr('Connect')))),
     onAir(s),
+    problems(s),
     s.notice ? h('p.note', null, h('strong', null, tr('Notice of the room:')), s.notice) : null,
     h('div.pair', null,
       h('section.panel', { 'aria-label': tr('In the room') }, h('div.bar', null, h('h2', null, tr('In the room')), h('span.soft.num', null, s.state === 'online' && s.count !== null ? String(s.count) : '')),
         table([tr('Who'), tr('State'), h('th', { scope: 'col', 'aria-label': tr('Actions') })], people, s.state === 'online' ? (s.available ? tr('Nobody else is here.') : tr('The list is not received, see Settings, Protocol.')) : tr('Not connected.'))),
       h('div.stack', null,
-        h('section.panel', { 'aria-label': tr('Radio') }, h('div.bar', null, h('h2', null, tr('Radio')), h('span.tag', { class: s.ptt_on ? 'tx' : s.carrier ? 'rx' : null }, s.ptt_on ? tr('transmitter on') : s.carrier ? tr('signal') : tr('no signal'))),
-          h('div.pad.stack', null,
-            h('div.field', null, h('span', null, tr('Sound from the receiver')),
-              h('progress.meter', { max: 100, value: percent, class: percent > 95 ? 'loud' : null, 'aria-label': tr('Sound from the receiver') })),
+        h('section.panel', { 'aria-label': tr('Radio') }, h('div.bar', null, h('h2', null, tr('Radio')), signal(s)),
+          h('div.pad.stack', null, meter(s),
             toggle(tr('Use the transmitter'), s.ptt_wired ? '' : tr('Not set up in the settings.'), s.ptt, 'ptt', !s.ptt_wired),
             toggle(tr('Listen to the receiver'), '', s.cos, 'cos'))),
         messages(s.messages, s.state === 'online' ? (text) => call('say', { text }) : null,
@@ -108,12 +209,88 @@ function moderation(s) {
   ];
 }
 
+// ---- first start
+
+const test = (s) => h('div', null, h('button', { type: 'button', onclick: () => act(() => call('test_sound'), tr('Test sound is playing')) }, s.ptt && s.ptt_wired ? tr('Transmit a test sound') : tr('Play a test sound')));
+
+function register() {
+  const manager = setup.value('Manager.ManagerAddress');
+  ask({
+    title: tr('Request a password?'), ok: tr('Request password'),
+    text: tr('The system manager {0} gets your callsign, name, e-mail address, place, band and description, and sends the password by e-mail.', manager),
+    onok: async () => {
+      if (setup.settings.changes.size) {
+        await setup.settings.save([...setup.settings.changes.values()].map(({ section, key, value }) => ({ section, key, value })));
+      }
+      await call('register');
+      toast(tr('The password is on its way to your mailbox.'));
+    },
+  });
+}
+
+const setup = new Assistant({
+  settings: editor(),
+  poll: look,
+  steps: [
+    {
+      name: 'station', title: tr('Station'), text: tr('This is what others see about you.'),
+      keys: (v) => ['Auth.ClientType', 'Auth.Callsign', 'Auth.OperatorName', 'Auth.Country', 'Auth.City', ...(v('Auth.ClientType') === 'GATEWAY' ? ['Auth.BandChannel'] : []), 'Auth.Description'],
+      needed: (v) => ['Auth.Callsign', 'Auth.Country', 'Auth.City', ...(v('Auth.ClientType') === 'GATEWAY' ? ['Auth.BandChannel'] : [])],
+    },
+    {
+      name: 'server', title: tr('Server and account'), text: tr('The operator of the server tells you its address and the names of the rooms.'),
+      keys: ['Server.ServerAddress', 'Server.ServerPort', 'Server.Network', 'Auth.EMailAddress', 'Auth.Password'],
+      needed: ['Server.ServerAddress', 'Server.ServerPort', 'Auth.EMailAddress', 'Auth.Password'],
+      labels: { 'Server.ServerAddress': tr('Server address') },
+      body: () => h('div.pad.row', null, h('span.soft.grow', null, tr('No account in the FRN network yet, or password forgotten?')), h('button', { type: 'button', onclick: register }, tr('Request a password…'))),
+    },
+    {
+      name: 'sound', title: tr('Sound'), text: tr('Choose where the radio is connected. A device that you plug in now appears by itself.'), live: true,
+      keys: ['Audio.InDevice', 'Audio.InGainK', 'Audio.OutDevice', 'Audio.OutGainK'],
+      needed: ['Audio.InDevice', 'Audio.OutDevice'],
+      labels: { 'Audio.InDevice': tr('Sound from the radio'), 'Audio.InGainK': tr('Gain from the radio'), 'Audio.OutDevice': tr('Sound to the radio'), 'Audio.OutGainK': tr('Gain to the radio') },
+      body: (s) => h('div.pad.stack', null, problems(s, 'sound'), meter(s), h('p.soft.small', null, tr('Speech should reach about the middle and never the end.')), test(s)),
+    },
+    {
+      name: 'radio', title: tr('Radio control'), text: tr('How the computer switches the transmitter on, and how it notices that somebody talks on the radio.'), live: true,
+      keys: ['Radio.PTT', 'Radio.COS'],
+      labels: { 'Radio.PTT': tr('Switches the transmitter (PTT)'), 'Radio.COS': tr('Reports a signal (COS)') },
+      body: (s) => h('div.pad.stack', null, problems(s, 'radio'),
+        found?.ports.some((p) => !p.allowed) ? h('p.note', null, tr('This program may not use some of the devices. The README says how to allow it.')) : null,
+        h('div.row', null, h('span', null, tr('Now:')), signal(s)),
+        h('p.soft.small', null, tr('If the radio transmits all the time, or shows a signal when it is quiet, change “Reversed”.')),
+        meter(s), test(s)),
+    },
+    {
+      name: 'connect', title: tr('Connect'),
+      body: (s) => [
+        h('dl.facts.pad', null, [[tr('Station'), s.callsign], [tr('Server'), tr('{0}, port {1}', setup.value('Server.ServerAddress'), setup.value('Server.ServerPort'))], [tr('Room'), setup.value('Server.Network') || tr('Default of the server')]]
+          .map(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
+        s.setup ? null : h('div.pad.stack', null,
+          s.state === 'online' ? h('p.note.good', { role: 'status' }, problems(s).length ? tr('Connected') : tr('Connected. The station is ready.')) : h('p', { role: 'status' }, connection(s).text),
+          problems(s),
+          h('p.soft', null, tr('From now on start the client with “frn-client run”, or in the background with “frn-client daemon”.'))),
+      ],
+      end: (s) => (s.setup || !s.work
+        ? h('button.main', { type: 'button', onclick: () => setup.finish(() => (s.setup ? call('finish_setup') : call('work', { on: true }))) }, tr('Connect'))
+        : h('a.button.main', { href: '#/' }, tr('To the station'))),
+    },
+  ],
+});
+
+let last;
 run({
   title: 'FRN Client',
-  poll: () => call('overview'),
+  poll: async () => (last = await call('overview')),
   side,
   page: (parts) => {
-    if (parts[0] === 'settings') return { open: () => settings.open(), view: () => [h('h1', null, tr('Settings')), settings.view()] };
+    if (parts[0] === 'setup' || (!parts[0] && last?.setup)) return setup.page(parts);
+    if (parts[0] === 'settings') {
+      return {
+        open: () => Promise.all([settings.open(), look(true)]), poll: () => look(),
+        view: () => [h('div.head', null, h('h1', null, tr('Settings')), assistantLink()), settings.view()],
+      };
+    }
     if (parts[0] === 'moderation') return { view: moderation };
     return { view: station };
   },

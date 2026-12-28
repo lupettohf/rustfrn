@@ -19,7 +19,7 @@ programs="-p frn-server -p frn-client"
 name="frn-$(ci/version.sh)-windows-x86_64"
 rm -rf "dist/$name" "dist/$name.zip"
 mkdir -p "dist/$name"
-cp "target/$target/release/"frn-*.exe README.md LICENSE "dist/$name/"
+cp "target/$target/release/"frn-*.exe ci/windows/*.cmd README.md LICENSE "dist/$name/"
 "dist/$name/frn-client.exe" version
 (cd dist && 7z a -tzip "$name.zip" "$name")
 rm -r "dist/$name"

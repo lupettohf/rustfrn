@@ -132,6 +132,8 @@ pub struct Voice {
     deferred: Option<dtmf::Command>,
     pub last_activity: Instant,
     pub level: f32,
+    /// Last error of the sound card, which is repeated every 30 seconds.
+    problem: Option<(String, Instant)>,
     /// Since when the transmitter is on without a pause of a second.
     keyed: Option<Instant>,
     released: Option<Instant>,
@@ -160,6 +162,7 @@ impl Voice {
             deferred: None,
             last_activity: now,
             level: 0.0,
+            problem: None,
             keyed: None,
             released: None,
             asked: None,
@@ -185,6 +188,12 @@ impl Voice {
         self.rx.as_ref().map(|r| &r.who)
     }
     /// How long the current transmission has lasted.
+    pub fn forget_problem(&mut self) {
+        self.problem = None;
+    }
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_ref().filter(|(_, t)| t.elapsed() < Duration::from_secs(35)).map(|(e, _)| e.as_str())
+    }
     pub fn over_secs(&self) -> Option<u64> {
         let since = self.tx.as_ref().map(|t| t.started).or(self.rx.as_ref().map(|r| r.started));
         since.map(|t| t.elapsed().as_secs())
@@ -222,6 +231,7 @@ impl Core {
                 }
             }
             audio::Event::Error(e) => {
+                self.voice.problem = Some((e.clone(), Instant::now()));
                 if self.cfg.system.log.audio_errors {
                     let e = if e.starts_with("WARNING") || e.starts_with("No audio") { e } else { format!("ERROR: AUDIO: {e}") };
                     self.log.log(&e);
@@ -664,6 +674,14 @@ impl Core {
 
     fn clip(&self, s: Sound, file: Option<String>) -> Option<Clip> {
         sounds::clip(&self.cfg, s, file, |e| self.log.error(&e))
+    }
+    /// Lets the radio send a short sound, to check it by ear.
+    pub fn test_sound(&mut self) -> Result<(), &'static str> {
+        if self.voice.play.is_some() || self.voice.tx.is_some() || !self.voice.jobs.is_empty() {
+            return Err("The radio is in use at the moment.");
+        }
+        self.voice.jobs.push_back(sounds::test_clip());
+        Ok(())
     }
     pub fn queue_sound(&mut self, s: Sound) {
         self.queue_sound_file(s, None);

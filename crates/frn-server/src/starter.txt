@@ -1,0 +1,8 @@
+# Configuration of frn-server, written by "frn-server setup".
+# The web page changes it; comments and entries of your own stay.
+# The rooms are in networks.cfg.
+[Server]
+PresentServerPort=10024
+ManagerMode=STANDALONE
+
+[System]

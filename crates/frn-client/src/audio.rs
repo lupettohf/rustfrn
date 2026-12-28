@@ -47,6 +47,37 @@ pub struct Device {
     pub name: String,
     /// The system's own name.
     pub id: String,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// Radio interfaces are nearly always connected by USB.
+    Usb,
+    Card,
+    /// Belongs to the system, such as the default device.
+    System,
+    /// Converters and the like, which need a device behind them.
+    Helper,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Usb => "usb",
+            Self::Card => "card",
+            Self::System => "system",
+            Self::Helper => "helper",
+        }
+    }
+}
+
+/// The most likely device for a new station: a USB sound card, or else the
+/// default one.
+pub fn suggest(list: &[Device]) -> Option<&Device> {
+    let first = |k: Kind| list.iter().find(|d| d.kind == k);
+    let default = list.iter().find(|d| d.kind == Kind::System && d.name.ends_with(":default"));
+    first(Kind::Usb).or(default).or_else(|| first(Kind::Card)).or_else(|| first(Kind::System))
 }
 
 enum OpenError {

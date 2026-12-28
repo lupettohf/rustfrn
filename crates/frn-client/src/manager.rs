@@ -12,10 +12,10 @@ fn timestamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string()
 }
 
-/// Asks and prints the progress. The error carries the exit code.
-pub fn request(c: &Config, register: bool) -> Result<Outcome, (String, i32)> {
+/// Asks, and tells the progress to `say`. The error carries the exit code.
+pub fn request(c: &Config, register: bool, say: impl Fn(String)) -> Result<Outcome, (String, i32)> {
     let (a, m, t) = (&c.auth, &c.manager, &c.server.main);
-    println!("Getting new {} password for:", if register { "static" } else { "dynamic" });
+    say(format!("Getting new {} password for:", if register { "static" } else { "dynamic" }));
     for (k, v) in [
         ("CallsignOpname", &a.callsign),
         ("EMail", &a.email),
@@ -24,19 +24,19 @@ pub fn request(c: &Config, register: bool) -> Result<Outcome, (String, i32)> {
         ("Country", &a.country),
         ("CityCityPart", &a.city),
     ] {
-        println!("{k}: {v}");
+        say(format!("{k}: {v}"));
     }
     if !register {
-        println!("Server: {}:{}", t.address, t.port);
+        say(format!("Server: {}:{}", t.address, t.port));
     }
-    println!("Manager: {}:{}", m.address, m.port);
-    println!("{}: Connecting to FRN System Manager: {}:{} ...", timestamp(), m.address, m.port);
+    say(format!("Manager: {}:{}", m.address, m.port));
+    say(format!("{}: Connecting to FRN System Manager: {}:{} ...", timestamp(), m.address, m.port));
     let fail = |e: String| (format!("FRN System Manager error: {e}"), 11);
     let proxy = c.internet.proxy.as_ref();
     let mut s = net::open(&m.address, m.port, &c.internet, proxy)
         .map_err(|e| fail(e.trim_start_matches("Error of connecting to FRN Server: ").to_owned()))?;
-    println!("{}: Connected to FRN System Manager: OK", timestamp());
-    println!("{}: {} password is requested", timestamp(), if register { "Static" } else { "Dynamic" });
+    say(format!("{}: Connected to FRN System Manager: OK", timestamp()));
+    say(format!("{}: {} password is requested", timestamp(), if register { "Static" } else { "Dynamic" }));
 
     let port = t.port.to_string();
     let mut o = if register { b"IG:".to_vec() } else { b"DP:".to_vec() };

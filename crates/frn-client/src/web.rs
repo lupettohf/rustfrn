@@ -1,10 +1,13 @@
 //! What the web interface and the REST API can see and do.
 use crate::{
+    audio,
     config::Config,
     core::{Core, Event},
     link::{role_name, State},
     lists::{Item, Person},
+    manager,
     net::flag,
+    radio,
 };
 use frn_common::{chan::put_str, id::is_valid_id, ini::Ini};
 use frn_web::{file_lock, json, route, settings::Table, App, Route, Value};
@@ -41,7 +44,7 @@ fn table() -> &'static Table {
 const ON: &str = r#"{"on":true}"#;
 const OFF: &str = r#"{"on":false}"#;
 
-static ROUTES: [Route; 30] = [
+static ROUTES: [Route; 31] = [
     route("GET", "/status", "status", "status", "", "Connection, room, and who is speaking"),
     route("GET", "/clients", "clients", "clients", "", "Clients in the room"),
     route("GET", "/messages", "chat", "chat", "", "Recent messages"),
@@ -55,6 +58,7 @@ static ROUTES: [Route; 30] = [
     route("DELETE", "/transmitter", "control", "ptt", OFF, "Keeps the transmitter off"),
     route("PUT", "/receiver", "control", "cos", ON, "Lets the client listen to the receiver"),
     route("DELETE", "/receiver", "control", "cos", OFF, "Ignores the receiver"),
+    route("POST", "/test-sound", "control", "test_sound", "", "Plays a short sound; it is transmitted if the transmitter is in use"),
     route("GET", "/log", "control", "log", "", "The end of the log"),
     route("POST", "/reload", "control", "reload", "", "Reads the configuration file again"),
     route("PUT", "/mutes/{id}", "moderate", "mute", ON, "Mutes a client; {secs} for a limited time"),
@@ -87,24 +91,51 @@ impl App for WebApp {
         &ROUTES
     }
     fn call(&self, method: &str, args: &Value) -> Answer {
-        // Looking for sound cards takes long: not on the core thread.
+        // Looking for sound cards and asking the manager take long: not on the
+        // core thread.
         let devices = match method {
-            "devices" => return Ok(json!({ "input": devices(true), "output": devices(false) })),
-            "save_settings" => [devices(true), devices(false)].concat(),
+            "devices" => return Ok(all_devices()),
+            "register" => return register(self.ask(|c| c.cfg.clone())?.as_ref()),
+            "save_settings" => [true, false].into_iter().flat_map(audio::devices).map(|d| d.name).collect(),
             _ => Vec::new(),
         };
-        let (tx, rx) = sync_channel(1);
         let (method, args) = (method.to_owned(), args.clone());
-        let work = Event::Call(Box::new(move |c: &mut Core| {
-            let _ = tx.try_send(c.web_call(&method, &args, &devices));
-        }));
-        self.0.send(work).map_err(|_| "The client is stopping.")?;
-        rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "The client does not answer.")?
+        self.ask(move |c| c.web_call(&method, &args, &devices))?
     }
 }
 
-fn devices(capture: bool) -> Vec<String> {
-    crate::audio::devices(capture).into_iter().map(|d| d.name).collect()
+impl WebApp {
+    /// Runs something on the core thread.
+    fn ask<T: Send + 'static>(&self, f: impl FnOnce(&mut Core) -> T + Send + 'static) -> Result<T, String> {
+        let (tx, rx) = sync_channel(1);
+        let work = Event::Call(Box::new(move |c: &mut Core| drop(tx.try_send(f(c)))));
+        self.0.send(work).map_err(|_| "The client is stopping.")?;
+        rx.recv_timeout(Duration::from_secs(10)).map_err(|_| "The client does not answer.".into())
+    }
+}
+
+/// What can be chosen as sound device and as wire to the radio.
+fn all_devices() -> Value {
+    let sound = |capture| -> Vec<Value> {
+        let list = audio::devices(capture).into_iter().filter(|d| d.kind != audio::Kind::Helper);
+        list.map(|d| json!({ "name": d.name, "kind": d.kind.name() })).collect()
+    };
+    let ports: Vec<_> =
+        radio::found().iter().map(|f| json!({ "names": f.names, "label": f.label, "allowed": f.allowed })).collect();
+    json!({ "input": sound(true), "output": sound(false), "ports": ports })
+}
+
+/// Has the system manager send a password by e-mail.
+fn register(c: &Config) -> Answer {
+    if !c.has_station() {
+        return Err("Fill in the station and the e-mail address first.".into());
+    }
+    match manager::request(c, true, |_| ()) {
+        Ok(_) => Ok(json!({})),
+        Err((_, 13)) => Err("Somebody else already uses this callsign.".into()),
+        Err((_, 14)) => Err("The system manager refuses. Check the e-mail address; the account must not be connected right now.".into()),
+        Err((e, _)) => Err(e),
+    }
 }
 
 fn text<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
@@ -165,6 +196,9 @@ impl Core {
                 return Ok(json!({ "groups": groups, "file": self.cfg.path.display().to_string() }));
             }
             "save_settings" => self.save_settings(&a["changes"], devices)?,
+            "finish_setup" => self.finish_setup()?,
+            "test_sound" => self.test_sound()?,
+            "work" if self.cfg.web.setup => return Err("The setup is not finished yet.".into()),
             "work" if on()? => self.start_work(),
             "work" => self.stop_work(),
             "reconnect" => self.channel(b'T', |_| ())?,
@@ -295,6 +329,7 @@ impl Core {
         let mut all = json!({
             "uptime": self.started.elapsed().as_secs(), "version": crate::VERSION, "pid": std::process::id(),
             "callsign": self.cfg.auth.callsign, "city": self.cfg.auth.city, "id": i.id,
+            "setup": self.cfg.web.setup, "problem": n.problem, "sound_problem": self.voice.problem(), "broken": self.wires.broken(),
             "work": n.work, "state": state, "wait": wait, "backup": n.on_backup,
             "server": n.target.address, "port": n.target.port,
             "room": if n.online() { &i.network } else { &n.target.network },
@@ -313,10 +348,31 @@ impl Core {
     }
 
     fn save_settings(&mut self, changes: &Value, devices: &[String]) -> Result<(), String> {
+        let allow = self.cfg.web.allow_unsafe;
+        self.edit_config(|ini| table().change(ini, changes, allow, devices))?;
+        self.log.log("Web interface: settings changed");
+        Ok(())
+    }
+
+    /// From now on missing entries are mistakes, and the client connects.
+    fn finish_setup(&mut self) -> Result<(), String> {
+        if self.cfg.web.setup {
+            self.edit_config(|ini| {
+                frn_web::setup::finish(ini);
+                Ok(())
+            })?;
+            self.log.log("Web interface: the setup is finished");
+        }
+        self.start_work();
+        Ok(())
+    }
+
+    /// Changes the file and applies it. If that fails, the file stays as it was.
+    fn edit_config(&mut self, change: impl FnOnce(&mut Ini) -> Result<(), String>) -> Result<(), String> {
         let _file = file_lock(&self.cfg.path);
         let path = self.cfg.path.clone();
         let mut ini = Ini::load(&path).map_err(|e| e.to_string())?;
-        table().change(&mut ini, changes, self.cfg.web.allow_unsafe, devices)?;
+        change(&mut ini)?;
         let new = Config::from_ini(&ini, &path)?;
         let old = std::fs::read(&path).map_err(|e| e.to_string())?;
         ini.save(&path).map_err(|e| format!("{} could not be saved: {e}", path.display()))?;
@@ -324,7 +380,6 @@ impl Core {
             let _ = frn_common::fsutil::write_atomic(&path, &old);
             return Err(e);
         }
-        self.log.log("Web interface: settings changed");
         Ok(())
     }
 }
@@ -332,6 +387,21 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choices_are_understood() {
+        let read = |section: &str, key: &str, v: &str| {
+            let proxy = "[Internet]\nProxyAddress=proxy\nProxyPort=3128\n";
+            let mut ini = Ini::parse(&format!("{}{proxy}", crate::config::tests::MINIMAL));
+            ini.set(section, key, v).unwrap();
+            format!("{:?}", Config::from_ini(&ini, std::path::Path::new("/x/t.cfg")))
+        };
+        // SOFT is another word for what YES does, and what SYSTEM means
+        // depends on the system: here maybe the same as NONE.
+        let bad = table().misread(read);
+        let bad: Vec<_> = bad.iter().filter(|b| !["DynamicPasswordMode=SOFT", "ProxyType=SYSTEM"].contains(&b.as_str())).collect();
+        assert!(bad.is_empty(), "{bad:?}");
+    }
 
     #[test]
     fn table_names_real_settings() {

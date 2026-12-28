@@ -1,4 +1,4 @@
-import { client, describe, head, h, tr, icon, call, act, ask, field, duration, menu, table, messages, air, run, link, span, when, count, Settings, render, toast } from './ui.js';
+import { client, describe, head, h, tr, icon, call, act, ask, field, duration, menu, table, messages, air, run, link, span, when, count, Settings, Assistant, assistantLink, render, toast } from './ui.js';
 
 const MODES = { FRN: 'FRN network', LIGHT: 'light', NOTIFY: 'only notified' };
 let data; // the room that is open
@@ -10,6 +10,7 @@ const quietSince = new Map();
 
 function side(s, at) {
   const here = at === 'room' || at === '' ? (data?.name ?? null) : null;
+  if (s.setup) return h('nav.nav', { 'aria-label': tr('Setup') }, h('a', { href: link('setup'), 'aria-current': !at || at === 'setup' ? 'page' : null }, icon('pulse'), h('span', null, tr('Setup'))));
   return h('nav.nav', { 'aria-label': tr('Rooms') }, h('h2', null, tr('Rooms')),
     s.rooms.map((r) => h('a', { href: link('room', r.name), title: r.name, 'aria-current': here === r.name ? 'page' : null },
       h('i.lamp', { class: r.speaker ? 'rx' : null, role: 'img', 'aria-label': r.speaker ? tr('somebody is talking') : tr('quiet') }), h('span', null, r.name),
@@ -19,7 +20,7 @@ function side(s, at) {
       s.managers.some((m) => !m.up) ? h('i.lamp.warn', { title: tr('A system manager is not connected') }) : null));
 }
 
-function newRoom() {
+function newRoom(stay) {
   ask({
     title: tr('New room'), ok: tr('Create room'),
     fields: [field(tr('Name'), h('input', { name: 'room', required: true, maxlength: 32, autocomplete: 'off' })),
@@ -27,7 +28,7 @@ function newRoom() {
     onok: async (v) => {
       const room = v.room.trim();
       await call('save_room', { room, create: true, changes: [{ key: 'OwnerEMail', value: v.owners }] });
-      location.hash = link('room', room);
+      if (!stay) location.hash = link('room', room);
     },
   });
 }
@@ -182,6 +183,7 @@ const serverPage = {
   open: async () => { switches = await call('switches'); },
   view: (s) => [
     h('h1', null, tr('Server status')),
+    closed(s),
     h('div.pair', null,
       h('div.stack', null,
         h('section.panel', { 'aria-label': tr('System managers') }, h('div.bar', null, h('h2', null, tr('System managers'))),
@@ -226,14 +228,65 @@ function editSwitch(s) {
 
 const settings = new Settings({ load: () => call('settings'), save: (changes) => call('save_settings', { changes }) });
 
+// ---- first start
+
+const closed = (s) => s.closed_ports.map((p) => h('p.note.bad', { role: 'status' }, tr('Clients cannot connect to port {0}', p)));
+
+function setupRooms(s) {
+  const drop = (room) => ask({ title: tr('Delete the room {0}?', room), ok: tr('Delete room'), danger: true, onok: () => call('delete_room', { room }) });
+  return [
+    table([tr('Room'), ''], s.rooms.map((r) => h('tr', { 'data-key': r.name },
+      h('td', null, h('div.call', null, r.name), r.parrot ? h('div.soft.small', null, tr('Repeats what it hears, for testing')) : null),
+      h('td', null, s.rooms.length > 1 ? h('button.plain', { type: 'button', 'aria-label': tr('Delete the room {0}?', r.name), onclick: () => drop(r.name) }, tr('Remove')) : null))), ''),
+    h('div.pad', null, h('button', { type: 'button', onclick: () => newRoom(true) }, icon('plus'), tr('New room'))),
+  ];
+}
+
+const network = (v) => (v('Server.ManagerMode') === 'STANDALONE' ? [] : ['Manager.ManagerAddress', 'Manager.ManagerPort', 'Manager.ManagerAuthEMail', 'Manager.ManagerAuthPassword']);
+const setup = new Assistant({
+  settings: new Settings({ load: () => call('settings'), save: (changes) => call('save_settings', { changes }) }),
+  steps: [
+    {
+      name: 'server', title: tr('Server and owner'),
+      keys: ['Server.PresentServerAddress', 'Server.PresentServerPort', 'Server.ServerOwnerEMail', 'Server.ServerOwnerPassword'],
+      needed: ['Server.PresentServerPort', 'Server.ServerOwnerEMail', 'Server.ServerOwnerPassword'],
+    },
+    { name: 'rooms', title: tr('Rooms'), text: tr('Everybody in a room hears each other.'), body: setupRooms },
+    {
+      name: 'network', title: tr('The FRN network'), text: tr('A system manager checks the passwords of all users and lists this server. For that it needs an account of its own there. Without it, everybody gets in with any password.'),
+      keys: (v) => ['Server.ManagerMode', ...network(v)],
+      needed: (v) => (network(v).length ? ['Manager.ManagerAuthPassword'] : []),
+      labels: { 'Server.ManagerMode': tr('System manager') },
+      before: (a) => {
+        const on = network(a.value).length > 0;
+        if (on !== (a.value('Manager.ManagerEnabled') === 'Yes')) a.set('Manager.ManagerEnabled', on ? 'Yes' : 'No');
+      },
+    },
+    {
+      name: 'open', title: tr('Open the server'),
+      text: tr('Clients come in on this TCP port. The firewall has to let it through, and at home the router has to forward it to this computer.'),
+      body: (s) => [
+        h('dl.facts.pad', null, [[tr('Port'), String(s.port)], [tr('Public address'), s.address || tr('not set')], [tr('Rooms'), s.rooms.map((r) => r.name).join(', ')]]
+          .map(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
+        s.setup ? null : h('div.pad.stack', null,
+          s.closed_ports.length ? closed(s) : h('p.note.good', { role: 'status' }, tr('The server is open.')),
+          h('p.soft', null, tr('From now on start the server with “frn-server run”, or in the background with “frn-server daemon”.'))),
+      ],
+      end: (s) => (s.setup ? h('button.main', { type: 'button', onclick: () => setup.finish(() => call('finish_setup')) }, tr('Open the server'))
+        : h('a.button.main', { href: '#/' }, tr('To the rooms'))),
+    },
+  ],
+});
+
 let last;
 run({
   title: 'FRN Server',
   poll: async () => (last = await call('overview')),
   side,
   page: (parts) => {
+    if (parts[0] === 'setup' || (!parts[0] && last?.setup)) return setup.page(parts);
     if (parts[0] === 'server') return serverPage;
-    if (parts[0] === 'settings') return { open: () => settings.open(), view: () => [h('h1', null, tr('Settings')), settings.view()] };
+    if (parts[0] === 'settings') return { open: () => settings.open(), view: () => [h('div.head', null, h('h1', null, tr('Settings')), assistantLink()), settings.view()] };
     return roomPage(parts[0] === 'room' ? parts : ['room'], last);
   },
 });

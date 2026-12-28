@@ -130,6 +130,26 @@ impl Table {
             .collect()
     }
 
+    /// For tests: whether the program understands every name of every choice,
+    /// and those of different choices differently. `read` gives what it makes
+    /// of an entry. Returns the entries where that is not so.
+    pub fn misread(&self, read: impl Fn(&str, &str, &str) -> String) -> Vec<String> {
+        let mut bad = Vec::new();
+        for s in self.0.iter().flat_map(|g| &g.settings) {
+            let Kind::Choice(c) = &s.kind else { continue };
+            let mut seen: Vec<String> = Vec::new();
+            for (names, _) in c {
+                let first = read(&s.section, &s.key, &names[0]);
+                bad.extend(names.iter().filter(|n| read(&s.section, &s.key, n) != first).map(|n| format!("{}={n}", s.key)));
+                if seen.contains(&first) {
+                    bad.push(format!("{}={}", s.key, names[0]));
+                }
+                seen.push(first);
+            }
+        }
+        bad
+    }
+
     /// Checks one change and returns the text for the file; `None` removes
     /// the entry, so that the default applies.
     pub fn check(

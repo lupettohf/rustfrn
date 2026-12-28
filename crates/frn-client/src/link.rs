@@ -32,6 +32,8 @@ pub struct Net {
     pub info: Info,
     pub target: Target,
     pub on_backup: bool,
+    /// Why the last attempt to connect failed.
+    pub problem: Option<String>,
     /// Server or room chosen by a DTMF command.
     pub chosen: Option<Target>,
     attempts: i64,
@@ -68,6 +70,7 @@ impl Net {
             info: Info::default(),
             target: c.server.main.clone(),
             on_backup: false,
+            problem: None,
             chosen: None,
             attempts: c.server.reconnect_count,
             password: 0,
@@ -126,8 +129,11 @@ impl Net {
 
 impl Core {
     pub fn start_work(&mut self) {
-        if !self.net.work {
+        if self.cfg.web.setup {
+            self.log.log("Work: Stopped until the setup on the web page is finished");
+        } else if !self.net.work {
             self.net.work = true;
+            self.net.problem = None;
             self.log.log("Work: Started");
             self.connect();
         }
@@ -213,6 +219,8 @@ impl Core {
             Ok(s) => s,
             Err(ConnectError::Failed(e)) => {
                 self.log.log(&e);
+                let short = e.trim_start_matches("Error of connecting to FRN Server: ").trim_start_matches("Connect error: ");
+                self.net.problem = Some(short.into());
                 return self.attempt_failed();
             }
             Err(ConnectError::Refused(r)) => return self.refused(r),
@@ -284,6 +292,15 @@ impl Core {
             Refusal::Dupl => "ACCOUNT IS ALREADY CONNECTED",
             Refusal::Error => "UNKNOWN SERVER ERROR",
         };
+        self.net.problem = Some(
+            match r {
+                Refusal::Wrong => "The server refuses the e-mail address or the password.",
+                Refusal::Block => "The server has blocked this account.",
+                Refusal::Dupl => "This account is already connected.",
+                Refusal::Error => "The server reports an error.",
+            }
+            .into(),
+        );
         if r != Refusal::Wrong {
             self.log.log(&format!("FRN server answer: {text}"));
             self.log.log(&format!("FRN server protocol error: {text}"));
@@ -550,6 +567,7 @@ impl Core {
 
     fn session_ready(&mut self) {
         self.net.state = State::Online;
+        self.net.problem = None;
         self.net.attempts = self.cfg.server.reconnect_count;
         let i = &self.net.info;
         let t = &self.net.target;

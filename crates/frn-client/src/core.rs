@@ -93,6 +93,15 @@ impl Wires {
         }
         self.statics.iter_mut().for_each(|w| w.set(self.statics_on));
     }
+    /// Signals whose device does not work.
+    pub fn broken(&self) -> Vec<&'static str> {
+        let named = [("PTT", &self.ptt), ("COS", &self.cos), ("LIGHT", &self.light), ("CONNECT", &self.connect)];
+        let mut out: Vec<_> = named.into_iter().filter(|(_, w)| w.as_ref().is_some_and(Wire::is_broken)).map(|(n, _)| n).collect();
+        if self.statics.iter().any(Wire::is_broken) {
+            out.push("STATIC");
+        }
+        out
+    }
     pub fn all_off(&mut self) {
         (self.ptt_on, self.light_on, self.connect_on, self.statics_on) = (false, false, false, false);
         self.write();
@@ -352,6 +361,9 @@ impl Core {
             Event::Net(gen, m) if gen == self.net.gen => self.message(m),
             Event::NetEnd(gen, why) if gen == self.net.gen => {
                 self.log.log(&why);
+                if !self.net.online() {
+                    self.net.problem = Some(why);
+                }
                 self.connection_lost();
             }
             Event::Probe(gen, r) if gen == self.net.probe_gen => self.probed(r),
@@ -597,6 +609,7 @@ impl Core {
 
     pub fn restart_audio(&mut self) {
         self.stop_voice();
+        self.voice.forget_problem();
         self.audio_gen += 1;
         let new = start_audio(&self.cfg, &self.wires, &self.tx, self.audio_gen);
         self.old_audio.push(std::mem::replace(&mut self.audio, new).alive);

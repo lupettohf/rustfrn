@@ -22,7 +22,7 @@ export function tr(text, ...args) {
 const patterns = Object.keys(texts).filter((k) => k.includes('{0}'))
   .map((k) => [new RegExp(`^${k.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{\d\}/g, '(.*)')}$`, 's'), k])
   .sort((a, b) => b[1].length - a[1].length);
-function message(text) {
+export function message(text) {
   if (texts[text]) return texts[text];
   for (const [re, k] of patterns) {
     const m = re.exec(text);
@@ -289,8 +289,8 @@ export const duration = () => field(tr('How long'), h('select', { name: 'secs' }
  * discarded; `load` and `save` talk to the program.
  */
 export class Settings {
-  constructor({ load, save, devices, inherit }) {
-    Object.assign(this, { load, save, devices, inherit, changes: new Map(), data: null, names: null });
+  constructor({ load, save, pickers, inherit }) {
+    Object.assign(this, { load, save, pickers, inherit, changes: new Map(), data: null, live: false });
   }
   async open() {
     this.data = await this.load();
@@ -301,15 +301,21 @@ export class Settings {
         s.options = s.options?.map(([v, t]) => [v, tr(t)]);
       }
     }
-    if (this.devices) this.devices().then((d) => { this.names = d; this.redraw(); }).catch(() => {});
   }
   redraw() { render(); }
   id(s) { return `${s.section}.${s.key}`; }
+  find_(id) { return this.data?.groups.flatMap((g) => g.settings).find((s) => this.id(s) === id); }
+  /** What applies now, with the changes; `true` for a password that is set. */
+  value(s) {
+    const c = this.changes.get(this.id(s));
+    return (c ? c.value : s.type === 'secret' ? s.set : s.value) ?? s.default;
+  }
   set(s, value) {
     const v = value === '' ? null : value;
     if (v === (s.value ?? null) && s.type !== 'secret') this.changes.delete(this.id(s));
     else this.changes.set(this.id(s), { section: s.section, key: s.key, value: v, label: s.label, interrupts: s.interrupts });
     this.redraw();
+    if (this.live) this.apply(true);
   }
   control(s) {
     const c = this.changes.get(this.id(s));
@@ -329,13 +335,10 @@ export class Settings {
     if (s.type === 'secret') {
       return h('input', { ...common, type: 'password', autocomplete: 'new-password', placeholder: s.set ? tr('Set. Type to replace.') : tr('Not set'), onchange: change });
     }
+    const picker = this.pickers?.[s.type]?.(s, now, common, this);
+    if (picker) return picker;
     const number = s.type === 'number' || s.type === 'port';
-    const names = s.type === 'device' && this.names ? this.names[s.key.startsWith('In') ? 'input' : 'output'] : null;
-    const list = names ? `list-${s.key}` : null;
-    return [
-      h('input', { ...common, value: now ?? '', placeholder: s.default ? tr('Default: {0}', s.default) : s.key === 'OwnerEMail' ? '' : this.inherit || '', inputmode: number ? 'decimal' : null, list, onchange: change }),
-      names ? h('datalist', { id: list }, names.map((n) => h('option', { value: n }))) : null,
-    ];
+    return h('input', { ...common, value: now ?? '', placeholder: s.default ? tr('Default: {0}', s.default) : s.key === 'OwnerEMail' ? '' : this.inherit || '', inputmode: number ? 'decimal' : null, onchange: change });
   }
   view() {
     if (!this.data) return h('p.soft', null, tr('Loading…'));
@@ -358,12 +361,13 @@ export class Settings {
       this.bar(),
     ];
   }
-  line(s) {
-    const changed = this.changes.has(this.id(s));
-    const reset = s.set && !changed && !s.locked;
+  /** `step`: as part of an assistant, with a text about what is missing. */
+  line(s, step) {
+    const changed = !step && this.changes.has(this.id(s));
+    const reset = !step && s.set && !changed && !s.locked;
     return h('div.set', { class: changed ? 'changed' : null },
       h('div', null, h('div', null, s.label, s.locked ? [' ', icon('lock')] : null),
-        s.help ? h('div.soft.small', null, s.help) : null),
+        s.help && !(s.type === 'wire' && this.pickers) ? h('div.soft.small', null, s.help) : null, step?.missing ? h('div.error.small', { role: 'alert' }, step.missing) : null),
       h('div.value', null, this.control(s), s.unit ? h('span.unit', null, s.unit) : null,
         reset ? h('button.plain', { type: 'button', title: tr('Back to the default'), 'aria-label': tr('{0}: back to the default', s.label), onclick: () => this.set(s, '') }, icon('reset')) : null));
   }
@@ -378,15 +382,95 @@ export class Settings {
       h('button.main', { type: 'button', onclick: () => this.apply() }, tr('Save and apply')));
   }
   discard() { this.changes.clear(); this.round = (this.round || 0) + 1; this.redraw(); }
-  async apply() {
+  async apply(quiet) {
     const list = [...this.changes.values()].map(({ section, key, value }) => ({ section, key, value }));
-    if (await act(() => this.save(list), tr('Saved and applied'))) {
-      this.discard();
-      await this.open().catch(() => {});
-      this.redraw();
+    if (!await act(() => this.save(list), quiet ? null : tr('Saved and applied'))) return false;
+    // The controls are made anew; the keyboard stays where it was.
+    const at = document.activeElement?.dataset?.key?.replace(/\d+$/, '');
+    // What was typed in the meantime stays.
+    for (const { section, key, value } of list) {
+      const id = this.id({ section, key });
+      if (this.changes.get(id)?.value === value) this.changes.delete(id);
     }
+    this.round = (this.round || 0) + 1;
+    await this.open().catch(() => {});
+    this.redraw();
+    if (at) document.querySelector(`[data-key^="${CSS.escape(at)}"]`)?.focus();
+    return true;
   }
 }
+
+// ---- assistant for the first start
+
+/**
+ * Leads through some of the settings. A step has a `name` for the address, a
+ * `title`, and as far as needed: `text`; `keys` of settings, or a function
+ * that gives them; `needed` ones among them; `labels` that replace the usual
+ * ones; `live` to save every change at once; `before` saving; `body(state)`;
+ * `end(state)` for the buttons of the last step.
+ */
+export class Assistant {
+  constructor({ steps, settings, poll }) {
+    Object.assign(this, { steps, settings, more: poll, missing: false, sent: false });
+  }
+  page(parts) {
+    const at = Math.max(0, this.steps.findIndex((s) => s.name === parts[1]));
+    return {
+      open: async () => {
+        this.missing = this.sent;
+        this.sent = false;
+        this.settings.live = !!this.steps[at].live;
+        await Promise.all([this.settings.open(), this.more?.(true)]);
+      },
+      poll: () => this.more?.(),
+      view: (state) => this.view(state, at),
+    };
+  }
+  list(what) { return (typeof what === 'function' ? what(this.value) : what || []).map((id) => this.settings.find_(id)); }
+  value = (id) => { const s = this.settings.find_(id); return s && this.settings.value(s); };
+  set(id, value) { this.settings.set(this.settings.find_(id), value); }
+  async next(at) {
+    const step = this.steps[at];
+    this.missing = true;
+    const first = this.list(step.needed).find((s) => !this.settings.value(s));
+    if (first) {
+      render();
+      document.querySelector(`[data-key^="${CSS.escape(this.settings.id(first))}."]`)?.focus();
+      return;
+    }
+    step.before?.(this);
+    if (this.settings.changes.size && !await this.settings.apply(true)) return;
+    location.hash = link('setup', this.steps[at + 1].name);
+  }
+  /** Ends the setup, or goes to the first step where something is missing. */
+  finish(end) {
+    const step = this.steps.find((s) => this.list(s.needed).some((n) => !this.settings.value(n)));
+    if (!step) return act(end);
+    this.sent = true;
+    location.hash = link('setup', step.name);
+  }
+  view(state, at) {
+    const step = this.steps[at], { settings } = this;
+    if (!settings.data) return h('p.soft', null, tr('Loading…'));
+    const needed = this.list(step.needed);
+    const line = (s) => settings.line({ ...s, label: step.labels?.[settings.id(s)] || s.label },
+      { missing: this.missing && needed.includes(s) && !settings.value(s) ? tr('This is needed.') : null });
+    const name = (s, i) => [h('span.num', null, String(i + 1)), h('span', null, s.title)];
+    const back = at ? h('a.button', { href: link('setup', this.steps[at - 1].name) }, tr('Back')) : null;
+    return [
+      h('div.head', null, h('h1', null, tr('Setup')), h('div.soft.steps-short', null, tr('Step {0} of {1}', at + 1, this.steps.length))),
+      h('ol.steps', { 'aria-label': tr('Steps') }, this.steps.map((s, i) => h('li', { 'aria-current': i === at ? 'step' : null, class: i < at ? 'done' : null },
+        i < at || (!state.setup && i !== at) ? h('a', { href: link('setup', s.name) }, name(s, i)) : h('span', null, name(s, i))))),
+      h('form.stack.guide', { novalidate: true, onsubmit: (ev) => { ev.preventDefault(); if (!step.end) this.next(at); } },
+        h('section.panel', { 'aria-label': step.title },
+          h('div.pad.stack.lead', null, h('h2', null, step.title), step.text ? h('p.soft', null, step.text) : null),
+          this.list(step.keys).map(line), step.body?.(state)),
+        h('div.row', null, back, step.end ? step.end(state) : h('button.main', { type: 'submit' }, tr('Next')))),
+    ];
+  }
+}
+/** The way back into the assistant, for the head of the settings. */
+export const assistantLink = () => h('a.button', { href: link('setup') }, tr('Setup assistant'));
 
 // ---- access: password and REST API
 
@@ -577,7 +661,7 @@ export function render() {
         languages())),
     h('main.page', { 'data-key': location.hash },
       lost ? h('p.note.bad', { role: 'status' }, tr('{0} does not answer. What you see may be out of date.', app.title)) : null,
-      state.own_password === false && at !== 'access' ? h('p.note', null, tr('The first password is still in use.'), h('a', { href: link('access') }, tr('Set your own'))) : null,
+      state.own_password === false && at !== 'access' && !state.setup ? h('p.note', null, tr('The first password is still in use.'), h('a', { href: link('access') }, tr('Set your own'))) : null,
       page ? page.view(state) : null)));
   const tab = document.querySelector('.tabs [aria-current]');
   if (tab && tab !== lastTab) tab.parentNode.scrollLeft = tab.offsetLeft - tab.parentNode.offsetLeft - 24;

@@ -1,7 +1,7 @@
 //! Command line: offline commands and requests to the running daemon.
 use crate::{config::{local_ip, Config, ManagerMode, MANAGER_SECTIONS}, intflags, networks};
 use frn_common::{chan::{self, Args, ChanError}, charset::Charset, ini::Ini, process, value::*};
-use std::path::{Path, PathBuf};
+use std::{io::Write, path::{Path, PathBuf}};
 
 pub const REVISION: &str = "7348(2022-10-13)";
 pub const FULL_NAME: &str = if cfg!(windows) {
@@ -139,7 +139,7 @@ fn parse_opts(args: &[String]) -> Res<(Opts, Vec<String>)> {
 /// Canonical command, its parameters (`?` = supplied by a flag instead) and aliases.
 #[rustfmt::skip]
 const COMMANDS: &[(&str, &str, &[&str])] = &[
-    ("debug", "", &[]), ("run", "", &["nostdout"]), ("daemon", "", &["deamon", "demon"]),
+    ("setup", "", &[]), ("debug", "", &[]), ("run", "", &["nostdout"]), ("daemon", "", &["deamon", "demon"]),
     ("help", "", &[]), ("version", "", &["revision", "ver", "rev"]),
     ("logfilename", "", &[]), ("pidfilename", "", &[]), ("mutesfilename", "", &[]),
     ("blocksfilename", "", &[]), ("adminsfilename", "", &[]), ("rightsfilename", "", &[]),
@@ -316,8 +316,18 @@ fn dispatch(exe: &str, args: &[String]) -> Res<Outcome> {
     if let Some(rc) = edit_ini(cmd, &call, &conf) {
         return Ok(Outcome::Exit(rc));
     }
+    if *cmd == "setup" {
+        return Ok(match setup(&conf) {
+            Ok(()) => Outcome::Start(StartRequest { mode: Start::Debug, config: conf, pid_file: !o.no_pid }),
+            Err(e) => {
+                println!("ERROR: {e}");
+                Outcome::Exit(2)
+            }
+        });
+    }
     if !conf.is_file() {
         println!("ERROR: Configuration file not found: \"{}\"", conf.display());
+        println!("The command \"setup\" makes a new one");
         return Ok(Outcome::Exit(2));
     }
     let start = match *cmd {
@@ -659,6 +669,25 @@ fn format_list(lines: &[Vec<u8>], o: &Opts, cfg: &Config) -> Option<String> {
     }
     // Terminal control sequences in client supplied text must not reach the console.
     Some(out.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect())
+}
+
+/// Prepares the start with the assistant on the web page.
+fn setup(path: &Path) -> Result<(), String> {
+    let starter = || {
+        let rooms = path.with_file_name("networks.cfg");
+        if !rooms.exists() {
+            let write = || frn_common::fsutil::create_private(&rooms)?.write_all(networks::BUILTIN.as_bytes());
+            write().map_err(|e| format!("{}: {e}", rooms.display()))?;
+        }
+        crate::config::starter(path)
+    };
+    let load = |p: &Path| {
+        let c = Config::load(p)?;
+        load_rooms(&c)?;
+        Ok(c.web)
+    };
+    println!("{}", frn_web::setup::prepare(path, starter, load)?);
+    Ok(())
 }
 
 pub fn load_rooms(cfg: &Config) -> Result<(Vec<networks::RoomConfig>, Vec<String>), String> {

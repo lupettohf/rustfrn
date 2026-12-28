@@ -75,7 +75,8 @@ pub fn origin(ip: IpAddr) -> IpAddr {
     }
 }
 
-fn first_password(path: &Path) -> Result<String, String> {
+/// The generated password; made now if there is none yet.
+pub fn first_password(path: &Path) -> Result<String, String> {
     match open_trusted(path) {
         Ok(f) => {
             let mut s = String::new();

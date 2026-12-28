@@ -4,6 +4,7 @@ mod api;
 mod auth;
 mod http;
 pub mod settings;
+pub mod setup;
 
 pub use api::{route, ApiConfig, Route};
 pub use auth::Auth;
@@ -41,6 +42,8 @@ pub struct WebConfig {
     pub https: bool,
     /// Settings that name programs and files may be changed.
     pub allow_unsafe: bool,
+    /// The configuration is still incomplete, see [`setup`].
+    pub setup: bool,
     pub ini: PathBuf,
     /// Holds the generated password until a proper one is set.
     pub first_password: PathBuf,
@@ -79,6 +82,7 @@ impl WebConfig {
             },
             https: flag("WebHttps", false)?,
             allow_unsafe: flag("WebAllowUnsafeSettings", false)?,
+            setup: setup::pending(ini),
             ini: path,
             first_password,
             api: ApiConfig::from_ini(ini)?,

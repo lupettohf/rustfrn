@@ -133,6 +133,12 @@ pub fn forced_clip(c: &Config, s: Sound, file: Option<String>, mut log: impl FnM
     Clip { label: format!("{} [INTERNAL]", s.label()), external: false, blocks: s.builtin() }
 }
 
+/// About a second, long enough to see a transmitter switch on.
+pub fn test_clip() -> Clip {
+    let once = Sound::Connect.builtin();
+    Clip { label: "TEST [INTERNAL]".into(), external: false, blocks: once.repeat(3) }
+}
+
 pub fn file_clip(c: &Config, p: &Path) -> Result<Clip, String> {
     load(p, c.sounds.gain, c.system.convert_files)
         .map(|blocks| Clip { label: p.display().to_string(), external: true, blocks })

@@ -1,6 +1,6 @@
 //! The wave functions of Windows ("MME"). They convert sample rates by
 //! themselves and work with every version.
-use super::{Device, Fault, OpenError};
+use super::{Device, Fault, Kind, OpenError};
 use std::{collections::VecDeque, io::Error, ptr::null};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
@@ -23,7 +23,7 @@ const NAME: usize = 31;
 const DEFAULT: &str = "MME:default";
 
 pub fn devices(capture: bool) -> Vec<Device> {
-    let mut out = vec![Device { name: DEFAULT.into(), id: WAVE_MAPPER.to_string() }];
+    let mut out = vec![Device { name: DEFAULT.into(), id: WAVE_MAPPER.to_string(), kind: Kind::System }];
     // SAFETY: the structures are plain data of the size that is passed.
     unsafe {
         let n = if capture { waveInGetNumDevs() } else { waveOutGetNumDevs() };
@@ -42,7 +42,9 @@ pub fn devices(capture: bool) -> Vec<Device> {
                 c.szPname
             };
             let len = name.iter().position(|c| *c == 0).unwrap_or(NAME);
-            out.push(Device { name: format!("MME:{}", String::from_utf16_lossy(&name[..len])), id: i.to_string() });
+            let name = String::from_utf16_lossy(&name[..len]);
+            let kind = if name.contains("USB") { Kind::Usb } else { Kind::Card };
+            out.push(Device { name: format!("MME:{name}"), id: i.to_string(), kind });
         }
     }
     out
@@ -383,7 +385,7 @@ mod tests {
     use super::*;
     #[test]
     fn names() {
-        let d = |n: &str, i: u32| Device { name: n.into(), id: i.to_string() };
+        let d = |n: &str, i: u32| Device { name: n.into(), id: i.to_string(), kind: Kind::Card };
         let list = [d(DEFAULT, WAVE_MAPPER), d("MME:Microphone (USB PnP Sound Devic", 0), d("MME:Line In", 1)];
         assert_eq!(pick("MME:Line In", &list), Some(1));
         assert_eq!(pick("line in", &list), Some(1));

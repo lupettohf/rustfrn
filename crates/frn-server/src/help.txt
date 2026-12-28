@@ -9,6 +9,7 @@ Flags:
  -r <c>, --deli <c>: delimiter char <c> for lists
  -u, --utf8: use UTF8 encoding for text output
 Commands:
+ setup [config] - first start: makes the configuration files and shows the web page that fills them in
  debug [config] - debug mode, run synchronously, event protocol to stdout
  run [config], run synchronously, event protocol to log-file
  logfilename [config] - show fact LOG-file name

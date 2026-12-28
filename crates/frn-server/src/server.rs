@@ -70,6 +70,9 @@ pub fn start(r: &StartRequest) -> i32 {
         let _ = w.write_all(line.as_bytes());
     }
     banner(&log, &cfg);
+    if cfg.web.setup {
+        log.log("The server stays closed until the setup on the web page is finished");
+    }
     let pid_file = cfg.pid_file.clone();
     let threads = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 4);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(threads).enable_all().build();
@@ -160,6 +163,16 @@ impl Listeners {
             }
         }
     }
+    /// Without IPv6 on this computer only its half of a port stays closed,
+    /// which is no loss.
+    fn closed_ports(&self) -> Vec<String> {
+        let open = |port: u16| self.tasks.iter().any(|(n, _)| n.starts_with("Client") && n.ends_with(&format!(":{port}")));
+        let missed = |ip: &std::net::IpAddr, port: u16| ip.is_ipv4() || !open(port);
+        let mut out: Vec<String> =
+            self.failed.iter().filter(|(command, ip, port, _)| !command && missed(ip, *port)).map(|(_, _, port, e)| format!("{port}: {e}")).collect();
+        out.dedup();
+        out
+    }
     async fn close(&mut self, log: &Logger) {
         for (name, t) in self.tasks.drain(..) {
             t.abort();
@@ -186,6 +199,7 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
     hub.load_all(rooms);
     hub.sync_managers(&tx);
     let mut listeners = Listeners::open(&hub.cfg, &tx, &limits, &log);
+    hub.closed_ports = listeners.closed_ports();
     let mut web = frn_web::start(&hub.cfg.web, Arc::new(WebApp(tx.clone())), log.clone());
     spawn_signals(&tx, reopen, reload);
     let mut clock = tokio::time::interval(Duration::from_millis(100));
@@ -205,6 +219,7 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
                 }
                 if !listeners.failed.is_empty() && now >= listeners.retry {
                     listeners.attempt(&hub.cfg, &tx, &limits, &log);
+                    hub.closed_ports = listeners.closed_ports();
                 }
             }
             e = rx.recv() => match e {
@@ -225,6 +240,7 @@ async fn serve(cfg: Config, rooms: Vec<crate::networks::RoomConfig>, notes: Vec<
         if std::mem::take(&mut hub.rebind) {
             listeners.close(&log).await;
             listeners = Listeners::open(&hub.cfg, &tx, &limits, &log);
+            hub.closed_ports = listeners.closed_ports();
         }
     };
     log.log("Aborting ...");

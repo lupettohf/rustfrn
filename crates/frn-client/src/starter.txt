@@ -1,0 +1,21 @@
+# Configuration of frn-client, written by "frn-client setup".
+# The web page changes it; comments and entries of your own stay.
+[Auth]
+ClientType=GATEWAY
+# For servers without Unicode
+CharsetName=WINDOWS-1252
+
+[Server]
+ServerPort=10024
+ProtoListFormat=DIFF
+ProtoSpeakerInfo=Yes
+ProtoMessagesFromServer=Yes
+ProtoShortFrames=Yes
+
+[Audio]
+
+[Radio]
+CarrierCatchTime=100
+CarrierLostTime=600
+
+[System]

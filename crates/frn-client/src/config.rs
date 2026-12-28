@@ -1,5 +1,6 @@
 //! `frnconsole.cfg.unix`.
 use frn_common::{charset::Charset, ini::Ini, process::signal, value::*};
+use frn_web::setup;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_NAME: &str = if cfg!(windows) { "frnconsole.cfg" } else { "frnconsole.cfg.unix" };
@@ -435,6 +436,40 @@ impl R<'_> {
     }
 }
 
+/// Entries without which a configuration cannot be read, and stand-ins for
+/// them while they do not matter yet.
+const NEEDED: [(&str, &str, &str); 11] = [
+    ("Auth", "CharsetName", "UTF-8"),
+    ("Auth", "Callsign", STAND_IN),
+    ("Auth", "City", STAND_IN),
+    ("Auth", "Country", STAND_IN),
+    ("Auth", "EMailAddress", STAND_IN),
+    ("Auth", "Password", STAND_IN),
+    ("Auth", "BandChannel", STAND_IN),
+    ("Server", "ServerAddress", STAND_IN),
+    ("Server", "ServerPort", "1"),
+    ("Server", "BackupServerMode", "None"),
+    ("Internet", "ProxyType", "None"),
+];
+const STAND_IN: &str = "-";
+
+/// A new configuration for the setup, which asks for everything else.
+pub fn starter(path: &Path, input: &str, output: &str) -> Result<String, String> {
+    let mut ini = Ini::parse(include_str!("starter.txt"));
+    let dir = path.parent().unwrap_or(Path::new(".")).display().to_string();
+    let file = |n: &str| path.with_file_name(n).display().to_string();
+    for (section, key, value) in [
+        ("Audio", "InDevice", input),
+        ("Audio", "OutDevice", output),
+        ("System", "WriteDir", &dir),
+        ("System", "LogFile", &file("frnclient.log")),
+        ("System", "PidFile", &file("frnclient.pid")),
+    ] {
+        ini.set(section, key, value)?;
+    }
+    Ok(ini.to_text())
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
         let ini = Ini::load(path).map_err(|e| e.to_string())?;
@@ -444,26 +479,18 @@ impl Config {
     /// Reads only what matters to sound and wires; the rest may be missing.
     pub fn load_devices(path: &Path) -> Result<Self, String> {
         let mut ini = Ini::load(path).map_err(|e| e.to_string())?;
-        let needed = [
-            ("Auth", "CharsetName", "UTF-8"),
-            ("Auth", "Callsign", "-"),
-            ("Auth", "City", "-"),
-            ("Auth", "Country", "-"),
-            ("Auth", "EMailAddress", "-"),
-            ("Auth", "Password", "-"),
-            ("Auth", "BandChannel", "-"),
-            ("Server", "ServerAddress", "-"),
-            ("Server", "ServerPort", "1"),
-            ("Server", "BackupServerMode", "None"),
-            ("Internet", "ProxyType", "None"),
-        ];
-        for (section, key, value) in needed {
+        for (section, key, value) in NEEDED {
             ini.set(section, key, value)?;
         }
         Self::from_ini(&ini, path)
     }
 
     pub fn from_ini(ini: &Ini, path: &Path) -> Result<Self, String> {
+        let mut filled = ini.clone();
+        if setup::pending(ini) {
+            setup::fill(&mut filled, &NEEDED)?;
+        }
+        let ini = &filled;
         let cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
         let path = cwd.join(path);
         let base = path.parent().unwrap_or(&cwd).to_owned();
@@ -489,6 +516,12 @@ impl Config {
             system: System::read(&system, &cwd, write_dir)?,
             path,
         })
+    }
+
+    /// Who and where the station is has been entered.
+    pub fn has_station(&self) -> bool {
+        let a = &self.auth;
+        is_valid_email(&a.email) && ![&a.callsign, &a.city, &a.country, &a.band].iter().any(|v| *v == STAND_IN)
     }
 
     /// Relative names in the configuration start here.
@@ -611,6 +644,7 @@ impl Server {
             network: r.get("ForcedBackupServerNetwork").unwrap_or(&main.network).into(),
             use_proxy: r.bool("ForcedBackupServerUseProxy", true),
         });
+        // DIFFERENCE is what the web page of 0.1.0 wrote.
         let list = r.text("ProtoListFormat").to_ascii_uppercase();
         Ok(Server {
             forced,
@@ -626,7 +660,7 @@ impl Server {
                 "ABSENT" | "AB" | "AS" | "2" => 2,
                 _ => 0,
             },
-            list_diff: list == "3" || pick(&list, &[("NONE", 1, false), ("DIFFERENCIAL", 1, true)]) == Some(true),
+            list_diff: list == "3" || pick(&list, &[("NONE", 1, false), ("DIFFERENCIAL", 1, true), ("DIFFERENCE", 1, true)]) == Some(true),
             speaker_info: r.bool("ProtoSpeakerInfo", false),
             send_version: r.bool("ProtoClientVersion", true),
             messages_from_server: r.bool("ProtoMessagesFromServer", false),
@@ -965,6 +999,23 @@ pub mod tests {
         assert!(e("ServerPort=10024\n").ends_with("FRN server port is not defined"));
         assert!(e("CharsetName=CP1252\n").starts_with("FRN ANSI charset is not set"));
         assert!(cfg("[Command]\nCommandEnabled=y\nAmplitudeEnabled=y\nCommandPort=5\nAmplitudePort=5\n").is_err());
+    }
+    #[test]
+    fn setup_fills_the_gaps() {
+        let path = Path::new("/x/t.cfg");
+        let text = starter(path, "ALSA:a", "ALSA:b").unwrap();
+        let mut ini = Ini::parse(&text);
+        assert!(Config::from_ini(&ini, path).is_err());
+        ini.set("Web", "WebSetup", "Yes").unwrap();
+        let c = Config::from_ini(&ini, path).unwrap();
+        assert!(c.web.setup && !c.has_station() && c.audio.output.device == "ALSA:b");
+        assert!(c.system.pid_file.ends_with("x/frnclient.pid"));
+        for (k, v) in [("Callsign", "AB1C"), ("City", "Rome"), ("Country", "Italy"), ("BandChannel", "x"), ("EMailAddress", "a@b.it")] {
+            ini.set("Auth", k, v).unwrap();
+        }
+        assert!(Config::from_ini(&ini, path).unwrap().has_station());
+        setup::finish(&mut ini);
+        assert!(Config::from_ini(&ini, path).unwrap_err().contains("Password"));
     }
     #[test]
     fn proxy_variable() {

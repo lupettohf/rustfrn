@@ -124,6 +124,7 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
     ("inaudio", "", &["inputaudio"]),
     ("outaudio", "", &["outputaudio"]),
     ("radio", "", &[]),
+    ("setup", "", &[]),
     ("checkrate", "*", &[]),
     ("checkrateconfig", "", &["checkratecfg"]),
     ("checkinput", "*", &["checkradio"]),
@@ -259,18 +260,30 @@ fn dispatch(exe: &str, args: &[String]) -> Result<Outcome, Usage> {
             println!("Names of radio interface types and names of their wires for config:\n{}", radio::TYPES);
             let found = radio::found();
             if !found.is_empty() {
-                println!("Devices on this computer:\n  {}", found.join("\n  "));
+                println!("Devices on this computer:");
+                for f in found {
+                    let label = if f.label.is_empty() { String::new() } else { format!(" ({})", f.label) };
+                    println!("  {}{label}{}", f.names[0], if f.allowed { "" } else { " - no permission" });
+                }
             }
             return Ok(Outcome::Exit(0));
         }
         "checkrate" => return Ok(check_rates(&a[0], &a[0])),
+        "setup" => {
+            return Ok(match setup(&path) {
+                Ok(()) => Outcome::Start(StartRequest { mode: Mode::Debug, config: path, pid_file: !o.no_pid }),
+                Err(e) => fail(2, e),
+            });
+        }
         _ => {}
     }
     if let Some(r) = edit(cmd, &a, &path) {
         return Ok(r);
     }
     if !path.is_file() {
-        return Ok(fail(2, format!("Configuration file \"{}\" not found", path.display())));
+        let r = fail(2, format!("Configuration file \"{}\" not found", path.display()));
+        println!("The command \"setup\" makes a new one");
+        return Ok(r);
     }
     let mode = match cmd {
         "debug" => Some(Mode::Debug),
@@ -297,6 +310,14 @@ fn dispatch(exe: &str, args: &[String]) -> Result<Outcome, Usage> {
 }
 
 // ---- configuration file
+
+/// Prepares the start with the assistant on the web page.
+fn setup(path: &Path) -> Result<(), String> {
+    let device = |capture| audio::suggest(&audio::devices(capture)).map(|d| d.name.clone()).unwrap_or_default();
+    let starter = || config::starter(path, &device(true), &device(false));
+    println!("{}", frn_web::setup::prepare(path, starter, |p| Config::load(p).map(|c| c.web))?);
+    Ok(())
+}
 
 fn edit(cmd: &str, a: &[String], path: &Path) -> Option<Outcome> {
     let known = ["getparameter", "setparameter", "clearparameter", "deleteparameter", "setauthpass", "setmanager"];
@@ -404,7 +425,7 @@ fn offline(cmd: &str, a: &[String], cfg: &Config, width: usize) -> Option<Outcom
             }
             Err(e) => fail(2, e),
         },
-        "register" | "dynpass" => match manager::request(cfg, cmd == "register") {
+        "register" | "dynpass" => match manager::request(cfg, cmd == "register", |l| println!("{l}")) {
             Ok(manager::Outcome::Registered) => {
                 println!("A new static password was sent to the email: {}", cfg.auth.email);
                 Outcome::Exit(0)

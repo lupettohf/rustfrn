@@ -1,5 +1,6 @@
 //! `server.ini`.
 use frn_common::{charset::Charset, ini::Ini, process::signal, value::*};
+use frn_web::setup;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -206,6 +207,20 @@ pub fn base_dir(config: &Path) -> PathBuf {
     }
 }
 
+/// A new configuration for the setup, which asks for everything else.
+pub fn starter(path: &Path) -> Result<String, String> {
+    let mut ini = Ini::parse(include_str!("starter.txt"));
+    for (key, name) in [("PidFile", "frnserver.pid"), ("LogFile", "frnserver.log")] {
+        ini.set("System", key, &path.with_file_name(name).display().to_string())?;
+    }
+    if let Some(d) = path.parent() {
+        ini.set("System", "DataDir", &d.display().to_string())?;
+    }
+    ini.set("System", "NetworksFileName", &path.with_file_name("networks.cfg").display().to_string())?;
+    ini.set("System", "IntFlagsFileName", &path.with_file_name("intflags.cfg").display().to_string())?;
+    Ok(ini.to_text())
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
         let ini = Ini::load(path).map_err(|e| e.to_string())?;
@@ -213,6 +228,12 @@ impl Config {
     }
 
     pub fn from_ini(ini: &Ini, path: &Path) -> Result<Self, String> {
+        let mut filled = ini.clone();
+        let setup = setup::pending(ini);
+        if setup {
+            setup::fill(&mut filled, &[("Server", "PresentServerPort", "10024"), ("Server", "ServerOwnerEMail", "-")])?;
+        }
+        let ini = &filled;
         let s = Reader(ini, "Server");
         let y = Reader(ini, "System");
         let c = Reader(ini, "Command");
@@ -435,6 +456,11 @@ impl Config {
             );
             cfg.room.manager_mode = ManagerMode::Standalone;
         }
+        // Nobody may come in before the owner is known.
+        if setup {
+            cfg.listen.clear();
+            cfg.managers.clear();
+        }
         Ok(cfg)
     }
 
@@ -473,6 +499,21 @@ mod tests {
         assert_eq!((c.handshake_timeout, c.activity_timeout, c.command_port), (2, 8, 10023));
         assert!(!c.command_enabled && c.managers.is_empty());
         assert_eq!(c.pid_file.file_name().unwrap(), "frnserver.pid");
+    }
+    #[test]
+    fn closed_during_setup() {
+        let mut ini = Ini::parse(&starter(Path::new("/x/server.ini")).unwrap());
+        assert!(Config::from_ini(&ini, Path::new("/x/server.ini")).is_err());
+        ini.set("Web", "WebSetup", "Yes").unwrap();
+        ini.set("Manager", "ManagerEnabled", "Yes").unwrap();
+        ini.set("Manager", "ManagerAuthPassword", "x").unwrap();
+        let c = Config::from_ini(&ini, Path::new("/x/server.ini")).unwrap();
+        assert!(c.web.setup && c.listen.is_empty() && c.managers.is_empty());
+        assert!(c.pid_file.ends_with("x/frnserver.pid") && c.networks_file.ends_with("x/networks.cfg"));
+        setup::finish(&mut ini);
+        ini.set("Server", "ServerOwnerEMail", "a@b.it").unwrap();
+        let c = Config::from_ini(&ini, Path::new("/x/server.ini")).unwrap();
+        assert_eq!((c.listen.len(), c.managers.len()), (1, 1));
     }
     #[test]
     fn errors_like_original() {

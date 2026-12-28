@@ -1,5 +1,5 @@
 //! ALSA.
-use super::{Device, Fault, OpenError};
+use super::{Device, Fault, Kind, OpenError};
 use alsa::{
     device_name::HintIter,
     pcm::{Access, Format, Frames, HwParams, State, PCM},
@@ -28,19 +28,24 @@ pub fn devices(capture: bool) -> Vec<Device> {
     let mut out: Vec<Device> = Vec::new();
     for card in alsa::card::Iter::new().flatten() {
         let Ok(ctl) = alsa::Ctl::from_card(&card, true) else { continue };
-        let name = ctl.card_info().ok().and_then(|i| i.get_name().map(str::to_owned).ok()).unwrap_or_default();
+        let info = ctl.card_info().ok();
+        let name = info.as_ref().and_then(|i| i.get_name().map(str::to_owned).ok()).unwrap_or_default();
+        let usb = info.as_ref().is_some_and(|i| i.get_driver().is_ok_and(|d| d.starts_with("USB")));
+        let kind = if usb { Kind::Usb } else { Kind::Card };
         for dev in alsa::ctl::DeviceIter::new(&ctl) {
             let Ok(info) = ctl.pcm_info(dev as u32, 0, dir) else { continue };
             let dname = info.get_name().unwrap_or("").to_owned();
             let (c, d) = (card.get_index(), dev);
-            out.push(Device { name: format!("ALSA:{name}: {dname} (hw:{c},{d})"), id: format!("plughw:{c},{d}") });
+            out.push(Device { name: format!("ALSA:{name}: {dname} (hw:{c},{d})"), id: format!("plughw:{c},{d}"), kind });
         }
     }
     if let Ok(hints) = HintIter::new_str(None, "pcm") {
         for h in hints {
             let Some(n) = h.name else { continue };
             if !n.contains(':') && n != "null" && h.direction.is_none_or(|d| d == dir) {
-                out.push(Device { name: format!("ALSA:{n}"), id: n });
+                const HELPERS: [&str; 7] = ["lavrate", "samplerate", "speexrate", "speex", "upmix", "vdownmix", "oss"];
+                let kind = if HELPERS.contains(&n.as_str()) { Kind::Helper } else { Kind::System };
+                out.push(Device { name: format!("ALSA:{n}"), id: n, kind });
             }
         }
     }
