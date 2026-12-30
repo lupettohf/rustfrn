@@ -13,6 +13,7 @@ mod manager;
 mod net;
 mod radio;
 mod sounds;
+mod usrp;
 mod voice;
 mod web;
 

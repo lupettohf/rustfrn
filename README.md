@@ -49,6 +49,35 @@ user needs permission for them:
 KERNEL=="hidraw*", ATTRS{idVendor}=="0d8c", MODE="0660", GROUP="audio"
 ```
 
+### Radios with RadioFoundry
+
+Radios with the [RadioFoundry](https://radiofoundry.org) firmware need no sound card and no wires for
+PTT and COS: everything goes through the USB cable, in FM as well as DMR.
+
+1. The firmware needs *Audio linking (USRP over UDP)*. It is in the standard build for the DM-1701 and
+   Retevis RT84; others need a custom build, and some carry only DMR. Radios that connect through a
+   programming cable (PPP) do not work yet.
+2. On the radio, choose *Tools*, *USB network*, *Switch USB to network*, and an FM channel.
+3. In the page of the client, under *Sound*, choose *Radio with RadioFoundry*. That also sets PTT and COS.
+
+In the configuration file:
+
+```
+[Audio]
+InDevice=USRP:auto
+OutDevice=USRP:auto
+[Radio]
+PTT=USRP:auto:PTT:N
+COS=USRP:auto:COS:N
+```
+
+With several radios, write the address of one instead of `auto`, such as `USRP:12.152.116.66`. The
+address of a radio with a fixed one, such as `192.168.10.1`, can only be set in the file. Do not turn
+the volume of the radio to zero: on some models the client hears nothing then. The radio ends a
+transmission after 3 minutes at the latest.
+
+**Status:** new. Tested with a simulated radio only.
+
 ### Commands
 
 `debug` prints the log to the terminal, `run` writes it to the log file, `daemon` goes to the

@@ -467,6 +467,11 @@ pub fn starter(path: &Path, input: &str, output: &str) -> Result<String, String>
     ] {
         ini.set(section, key, value)?;
     }
+    // Such a radio needs no wires, so nothing is left to choose.
+    if crate::usrp::target(input).is_some() && input == output {
+        ini.set("Radio", "PTT", &format!("{input}:PTT:N"))?;
+        ini.set("Radio", "COS", &format!("{input}:COS:N"))?;
+    }
     Ok(ini.to_text())
 }
 

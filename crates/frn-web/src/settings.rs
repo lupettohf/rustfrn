@@ -201,7 +201,7 @@ impl Table {
                 return bad("choose a device from the list.");
             }
             Kind::Wire if !allow_guarded && !v.split(';').all(plain_wire) => {
-                return bad("only COM, CM108, GPIO, VOX, CTRL and SINUS wires with the usual device names can be set here.");
+                return bad("only COM, CM108, USRP, GPIO, VOX, CTRL and SINUS wires with the usual device names can be set here.");
             }
             Kind::Device | Kind::Wire => {}
         }
@@ -279,10 +279,19 @@ fn hours(v: &str) -> bool {
 /// ALSA names can carry a whole plug-in configuration: `file:` even runs
 /// programs. Only sound cards and the usual servers pass.
 fn plain_device(v: &str) -> bool {
+    if let Some(d) = v.strip_prefix("USRP:") {
+        return plain_radio(d);
+    }
     let v = v.strip_prefix("ALSA:").unwrap_or(v);
     let (name, args) = v.split_once(':').unwrap_or((v, ""));
     ["default", "sysdefault", "hw", "plughw", "dsnoop", "dmix", "front", "pulse", "pipewire", "jack"].contains(&name)
         && args.chars().all(|c| c.is_ascii_alphanumeric() || "_,=-".contains(c))
+}
+
+/// The radio that is connected, or one by its address. The client sends to 12.x
+/// only when that is its radio; others in the network only the file can name.
+fn plain_radio(d: &str) -> bool {
+    d == "auto" || d.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.octets()[0] == 12)
 }
 
 /// Devices a wire may name. The client itself opens nothing else.
@@ -315,6 +324,7 @@ fn plain_wire(v: &str) -> bool {
     match f.next().map(str::to_ascii_uppercase).as_deref() {
         // A backslash would hide the end of the device name from this check.
         Some(k @ ("COM" | "CM108")) => f.next().is_some_and(|d| safe(d) && plain_port(k, d)) && f.all(safe),
+        Some("USRP") => f.next().is_some_and(plain_radio) && f.all(safe),
         Some("VOX" | "CTRL" | "SINUS" | "GPIO") => f.all(|t| safe(t) && !t.contains('/')),
         _ => false,
     }
@@ -384,13 +394,16 @@ mod tests {
         ] {
             assert_eq!(t.check("S", k, Some(v), false, &[]).is_ok(), good, "{k}={v}");
         }
-        for v in ["ALSA:default", "plughw:CARD=Device,DEV=0", "ALSA:x y"] {
+        for v in ["ALSA:default", "plughw:CARD=Device,DEV=0", "ALSA:x y", "USRP:auto", "USRP:12.1.2.3"] {
             assert!(c("T", "Dev", v, false).is_ok(), "{v}");
         }
         const PORTS: [&str; 2] =
             if cfg!(windows) { ["COM:COM12:RTS:N", "CM108:VID_0D8C&PID_000C:GPIO3"] } else { ["COM:/dev/ttyS0:RTS:N", "CM108:/dev/hidraw0:GPIO3"] };
-        for v in [PORTS[0], PORTS[1], "VOX:5:VOX:N"] {
+        for v in [PORTS[0], PORTS[1], "VOX:5:VOX:N", "USRP:auto:PTT:N"] {
             assert!(c("T", "PTT", v, false).is_ok(), "{v}");
+        }
+        for v in ["USRP:192.168.1.1", "USRP:server.example", "USRP:"] {
+            assert!(c("T", "Dev", v, false).is_err() && c("T", "PTT", &format!("{v}:PTT:N"), false).is_err(), "{v}");
         }
     }
 }

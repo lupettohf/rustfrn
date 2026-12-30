@@ -1,15 +1,16 @@
 //! Wires to the transceiver: PTT, COS (carrier), and indicator outputs.
+use crate::usrp::{self, Link};
 use std::{
     fs::{File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 #[cfg_attr(windows, path = "radio/windows.rs")]
 #[cfg_attr(not(windows), path = "radio/unix.rs")]
 mod system;
-pub use system::list as found;
 use system::Port;
 
 /// A device on this computer that can be connected to a radio.
@@ -22,6 +23,11 @@ pub struct Found {
     pub label: String,
     /// This program may use it.
     pub allowed: bool,
+}
+
+pub fn found() -> Vec<Found> {
+    let radio = usrp::found().then(|| Found { names: vec![usrp::AUTO.into()], label: "RadioFoundry".into(), allowed: true });
+    radio.into_iter().chain(system::list()).collect()
 }
 
 /// Wires of a serial port.
@@ -47,6 +53,8 @@ enum Kind {
     Vox(f32),
     Ctrl,
     Sinus { freq: f32, amp: f32 },
+    /// The radio does it itself.
+    Usrp,
 }
 
 #[cfg(windows)]
@@ -71,7 +79,10 @@ CM108
   GPIO1 - Output
   GPIO2 - Output
   GPIO3 - Output
-  GPIO4 - Output";
+  GPIO4 - Output
+USRP
+  PTT - Output
+  COS - Input";
 
 #[cfg(not(windows))]
 pub const TYPES: &str = "COM
@@ -99,6 +110,9 @@ CM108
   GPIO2 - Output
   GPIO3 - Output
   GPIO4 - Output
+USRP
+  PTT - Output
+  COS - Input
 GPIO
   <name in /sys/class/gpio> - Input/Output";
 
@@ -107,6 +121,7 @@ pub struct Wire {
     inverted: bool,
     text: String,
     port: Option<Port>,
+    radio: Option<Arc<Link>>,
     /// Last level seen, kept while the device reports nothing new.
     level: bool,
     retry: Instant,
@@ -158,6 +173,7 @@ impl Wire {
         };
         let need_dev = |d: Option<PathBuf>| d.filter(|_| !dev.is_empty()).ok_or(format!("{ty}: Device not found"));
         let mut mode = get(3);
+        let mut radio = None;
         let kind = match ty.as_str() {
             "COM" => {
                 let (line, out) = match wire.as_str() {
@@ -198,6 +214,18 @@ impl Wire {
                 }
                 Kind::Gpio(Path::new("/sys/class/gpio").join(dir).join("value"))
             }
+            "USRP" => {
+                direction(match wire.as_str() {
+                    "PTT" => Some(true),
+                    "COS" => Some(false),
+                    _ => None,
+                })?;
+                let to = usrp::target(&format!("USRP:{dev}")).and_then(Result::ok).ok_or("USRP: Device not found")?;
+                radio = Some(Link::get(to));
+                // Both ends agree on what is on.
+                mode = "";
+                Kind::Usrp
+            }
             "VOX" => match dev.parse() {
                 _ if role != "COS" => return not_allowed(),
                 Ok(n) => Kind::Vox(n),
@@ -230,6 +258,7 @@ impl Wire {
             inverted,
             text,
             port: None,
+            radio,
             level: false,
             retry: Instant::now(),
             failed: false,
@@ -331,6 +360,7 @@ impl Wire {
                 }
                 self.port.as_mut().map_or(Ok(()), |p| p.report(&report))
             }
+            Kind::Usrp => self.radio.as_ref().map_or(Ok(()), |r| r.key(v)),
             Kind::Vox(_) | Kind::Ctrl | Kind::Sinus { .. } => return,
         };
         match r {
@@ -382,6 +412,16 @@ impl Wire {
                 }
                 self.level
             }
+            Kind::Usrp => match self.radio.as_ref().map_or(Ok(false), |r| r.signal()) {
+                Ok(v) => {
+                    self.failed = false;
+                    v
+                }
+                Err(e) => {
+                    self.fail(format!("Getting value of wire {}: {e}", self.text));
+                    return false;
+                }
+            },
             Kind::Vox(_) | Kind::Ctrl | Kind::Sinus { .. } => return false,
         };
         raw != self.inverted

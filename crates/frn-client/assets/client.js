@@ -13,7 +13,8 @@ async function look(now) {
 
 const OTHER = '\n';
 const free = new Set(); // settings that are typed instead of chosen
-const plainName = (n) => n.replace(/^(ALSA|MME):/, '').replace(/ \(hw:[\d,]+\)/, '');
+const RADIO = 'USRP:auto';
+const plainName = (n) => (n === RADIO ? tr('Radio with RadioFoundry') : n).replace(/^(ALSA|MME):/, '').replace(/ \(hw:[\d,]+\)/, '');
 
 function choose(s, common, editor, groups, chosen, onchange) {
   const option = ([v, text]) => h('option', { value: v, selected: v === chosen }, text);
@@ -46,22 +47,28 @@ function devicePicker(s, now, common, editor) {
   };
   return choose(s, common, editor, [
     now ? (same ? null : [tr('Set, but not found now'), [[now, plainName(now)]]]) : [null, [['', tr('Not set')]]],
-    ...group('usb', tr('USB sound cards')), ...group('card', tr('Sound cards')), ...group('system', tr('System')),
-  ].filter(Boolean), now ?? '', (v) => editor.set(s, v));
+    ...group('radio', tr('Radios')), ...group('usb', tr('USB sound cards')), ...group('card', tr('Sound cards')), ...group('system', tr('System')),
+  ].filter(Boolean), now ?? '', (v) => {
+    // Sound both ways, transmitter and signal come from the same radio.
+    if (v === RADIO) {
+      for (const [id, value] of [['Audio.InDevice', v], ['Audio.OutDevice', v], ['Radio.PTT', `${v}:PTT:N`], ['Radio.COS', `${v}:COS:N`]]) editor.put(editor.find_(id), value);
+    }
+    editor.set(s, v);
+  });
 }
 
-const WIRES = { COM: { out: ['RTS', 'DTR'], in: ['CTS', 'DCD', 'DSR', 'RING'] }, CM108: { out: ['GPIO3', 'GPIO1', 'GPIO2', 'GPIO4'], in: ['VOLDN', 'VOLUP'] } };
+const WIRES = { COM: { out: ['RTS', 'DTR'], in: ['CTS', 'DCD', 'DSR', 'RING'] }, CM108: { out: ['GPIO3', 'GPIO1', 'GPIO2', 'GPIO4'], in: ['VOLDN', 'VOLUP'] }, USRP: { out: ['PTT'], in: ['COS'] } };
 const FULL = 32767; // loudness of VOX: from 0 to this
-const shortPort = (n) => n.replace(/^COM:(\/dev\/)?/, '').replace(/^CM108:(\/dev\/)?(\d+$)?/, (_, dev, n_) => (n_ ? `CM108 ${n_}` : '')).replace(/^serial\/by-id\//, '');
+const shortPort = (n) => n.replace(/^COM:(\/dev\/)?/, '').replace(/^CM108:(\/dev\/)?(\d+$)?/, (_, dev, n_) => (n_ ? `CM108 ${n_}` : '')).replace(/^USRP:/, '').replace(/^serial\/by-id\//, '');
 /** `COM:/dev/ttyUSB0:RTS:N` in its parts, if it is one that the list can show. */
 function wire(text) {
-  const [, port, kind, line, mode = ''] = /^((COM|CM108):[^:;\\]+):(\w+)(?::(\w*))?$/i.exec(text) || [];
+  const [, port, kind, line, mode = ''] = /^((COM|CM108|USRP):[^:;\\]+):(\w+)(?::(\w*))?$/i.exec(text) || [];
   if (port) return { port, kind: kind.toUpperCase(), line: line.toUpperCase(), reversed: /^(i|1)/i.test(mode) };
   const vox = /^VOX:(\d+)(:|$)/i.exec(text);
   return vox && { vox: Number(vox[1]) };
 }
 const portName = (p) => shortPort(p.names.at(-1));
-const portLabel = (p) => [p.label || portName(p), p.label && portName(p), !p.allowed && tr('no permission')].filter(Boolean).join(', ');
+const portLabel = (p) => (p.names[0] === RADIO ? plainName(RADIO) : [p.label || portName(p), p.label && portName(p), !p.allowed && tr('no permission')].filter(Boolean).join(', '));
 
 function wirePicker(s, now, common, editor) {
   if (!found) return null;
@@ -72,7 +79,7 @@ function wirePicker(s, now, common, editor) {
     const name = p.names.includes(w.port) ? w.port : p.names[0], kind = name.split(':')[0];
     const lines = WIRES[kind][dir];
     const all = name === w.port && !lines.includes(w.line) ? [...lines, w.line] : lines;
-    return [portLabel(p), all.map((l) => [`${name}:${l}`, `${portName(p)}: ${l}`])];
+    return [portLabel(p), all.map((l) => [`${name}:${l}`, name === RADIO ? plainName(name) : `${portName(p)}: ${l}`])];
   });
   if (w.port && !found.ports.some((p) => p.names.includes(w.port))) groups.unshift([tr('Set, but not found now'), [[`${w.port}:${w.line}`, `${shortPort(w.port)}: ${w.line}`]]]);
   const first = [['', tr('Not used')], ...(s.key === 'COS' ? [['VOX', tr('By loudness (VOX)')]] : [])];
@@ -80,7 +87,7 @@ function wirePicker(s, now, common, editor) {
   const loud = (percent) => `VOX:${Math.max(1, Math.min(FULL, Math.round(percent * FULL / 100)))}:VOX:N`;
   return h('div.value.parts', null,
     choose(s, common, editor, [[null, first], ...groups], chosen, (v) => editor.set(s, v === 'VOX' ? loud(5) : v && `${v}:${w.reversed ? 'I' : 'N'}`)),
-    w.port ? h('label.check', null, h('input', { type: 'checkbox', checked: w.reversed, 'data-key': `${common['data-key']}r`, onchange: (ev) => editor.set(s, `${chosen}:${ev.target.checked ? 'I' : 'N'}`) }), tr('Reversed')) : null,
+    w.port && w.kind !== 'USRP' ? h('label.check', null, h('input', { type: 'checkbox', checked: w.reversed, 'data-key': `${common['data-key']}r`, onchange: (ev) => editor.set(s, `${chosen}:${ev.target.checked ? 'I' : 'N'}`) }), tr('Reversed')) : null,
     w.vox ? [h('span', null, tr('from')), h('input', { type: 'text', inputmode: 'decimal', 'aria-label': tr('Loudness in percent'), 'data-key': `${common['data-key']}v`, value: String(Math.round(w.vox * 1000 / FULL) / 10),
       onchange: (ev) => { const n = Number(ev.target.value.replace(',', '.')); if (n > 0) editor.set(s, loud(n)); } }), h('span.unit', null, '%')] : null);
 }
@@ -277,7 +284,7 @@ const setup = new Assistant({
       body: (s) => h('div.pad.stack', null, problems(s, 'radio'),
         found?.ports.some((p) => !p.allowed) ? h('p.note', null, tr('This program may not use some of the devices. The README says how to allow it.')) : null,
         h('div.row', null, h('span', null, tr('Now:')), signal(s)),
-        h('p.soft.small', null, tr('If the radio transmits all the time, or shows a signal when it is quiet, change “Reversed”.')),
+        [setup.value('Radio.PTT'), setup.value('Radio.COS')].every((w) => !w || wire(w)?.kind === 'USRP') ? null : h('p.soft.small', null, tr('If the radio transmits all the time, or shows a signal when it is quiet, change “Reversed”.')),
         meter(s), test(s)),
     },
     {

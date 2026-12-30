@@ -3,6 +3,7 @@
 use crate::{
     config::{Audio as Config, Stream},
     dsp::{to_i16, Block, Resampler, BLOCK, SILENT},
+    usrp,
 };
 use std::{
     sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError},
@@ -12,7 +13,48 @@ use std::{
 #[cfg_attr(windows, path = "audio/windows.rs")]
 #[cfg_attr(not(windows), path = "audio/unix.rs")]
 mod system;
-use system::Card;
+
+/// Where the sound goes: a sound card, or a radio that is one itself.
+enum Card {
+    System(system::Card),
+    Radio(usrp::Card),
+}
+impl Card {
+    fn read(&mut self, to: &mut [i16]) -> Result<usize, Fault> {
+        match self {
+            Self::System(c) => c.read(to),
+            Self::Radio(c) => c.read(to),
+        }
+    }
+    fn write(&mut self, from: &[i16]) -> Result<usize, String> {
+        match self {
+            Self::System(c) => c.write(from),
+            Self::Radio(c) => c.write(from),
+        }
+    }
+    fn reset(&mut self) {
+        if let Self::System(c) = self {
+            c.reset();
+        }
+    }
+    fn begin(&mut self) {
+        if let Self::System(c) = self {
+            c.begin();
+        }
+    }
+    fn left(&self) -> i64 {
+        match self {
+            Self::System(c) => c.left(),
+            Self::Radio(c) => c.left(),
+        }
+    }
+    fn stop(&mut self) {
+        match self {
+            Self::System(c) => c.stop(),
+            Self::Radio(c) => c.stop(),
+        }
+    }
+}
 
 const BLOCK_TIME: Duration = Duration::from_millis(40);
 /// Longest time for playing out what the card has buffered.
@@ -52,6 +94,8 @@ pub struct Device {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
+    /// A radio that takes and gives sound itself.
+    Radio,
     /// Radio interfaces are nearly always connected by USB.
     Usb,
     Card,
@@ -64,6 +108,7 @@ pub enum Kind {
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Radio => "radio",
             Self::Usb => "usb",
             Self::Card => "card",
             Self::System => "system",
@@ -72,27 +117,30 @@ impl Kind {
     }
 }
 
-/// The most likely device for a new station: a USB sound card, or else the
+/// The most likely device for a new station: a radio, a USB sound card, or else the
 /// default one.
 pub fn suggest(list: &[Device]) -> Option<&Device> {
     let first = |k: Kind| list.iter().find(|d| d.kind == k);
     let default = list.iter().find(|d| d.kind == Kind::System && d.name.ends_with(":default"));
-    first(Kind::Usb).or(default).or_else(|| first(Kind::Card)).or_else(|| first(Kind::System))
+    first(Kind::Radio).or_else(|| first(Kind::Usb)).or(default).or_else(|| first(Kind::Card)).or_else(|| first(Kind::System))
 }
 
-enum OpenError {
+pub enum OpenError {
     NotFound,
     Failed(String),
 }
 
 /// A problem while recording; `lost` when the card must be opened again.
-struct Fault {
-    text: Option<String>,
-    lost: bool,
+pub struct Fault {
+    pub text: Option<String>,
+    pub lost: bool,
 }
 
 pub fn devices(capture: bool) -> Vec<Device> {
     let mut out = system::devices(capture);
+    if usrp::found() {
+        out.push(Device { name: usrp::AUTO.into(), id: usrp::AUTO.into(), kind: Kind::Radio });
+    }
     let names: Vec<String> = out.iter().map(|d| d.name.clone()).collect();
     for (i, d) in out.iter_mut().enumerate() {
         if names.iter().filter(|n| **n == d.name).count() > 1 {
@@ -130,7 +178,11 @@ fn open(s: &Stream, capture: bool, channels: u32) -> Result<Card, OpenError> {
     }
     // Recording gets a generous buffer, it adds no delay there.
     let ms = if capture { 500 } else if s.latency_ms > 0 { s.latency_ms as u32 } else { 80 * s.factor as u32 };
-    Card::open(&s.device, capture, channels, s.rate, ms.max(60))
+    match usrp::target(&s.device) {
+        Some(Ok(to)) => usrp::Card::open(to, capture, channels, ms.max(60)).map(Card::Radio),
+        Some(Err(())) => Err(OpenError::NotFound),
+        None => system::Card::open(&s.device, capture, channels, s.rate, ms.max(60)).map(Card::System),
+    }
 }
 
 fn not_found(s: &Stream, capture: bool) -> String {
@@ -150,7 +202,12 @@ pub struct Audio {
 
 impl Audio {
     /// The thread ends when the handle is dropped.
-    pub fn start(cfg: Config, tone: Option<(f32, f32, bool)>, emit: impl Fn(Event) -> bool + Send + 'static) -> Self {
+    pub fn start(mut cfg: Config, tone: Option<(f32, f32, bool)>, emit: impl Fn(Event) -> bool + Send + 'static) -> Self {
+        for s in [&mut cfg.input, &mut cfg.output] {
+            if usrp::target(&s.device).is_some() {
+                s.rate = usrp::RATE;
+            }
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let running = std::sync::Arc::new(());
         let alive = std::sync::Arc::downgrade(&running);
@@ -433,5 +490,8 @@ pub fn rates(name: &str, capture: bool) -> Option<Vec<u32>> {
         8000, 10_000, 11_025, 12_000, 15_000, 16_000, 18_000, 20_000, 22_050, 24_000, 25_000, 30_000, 32_000, 36_000,
         40_000, 44_100, 48_000,
     ];
+    if usrp::target(name).is_some() {
+        return Some(vec![usrp::RATE]);
+    }
     system::accepts(name, capture, &TRY)
 }

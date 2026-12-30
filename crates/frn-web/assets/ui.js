@@ -312,11 +312,15 @@ export class Settings {
     return (c ? c.value : s.type === 'secret' ? s.set : s.value) ?? s.default;
   }
   set(s, value) {
+    this.put(s, value);
+    this.redraw();
+    if (this.live) this.apply(true);
+  }
+  /** For several at once: does not show or save them yet. */
+  put(s, value) {
     const v = value === '' ? null : value;
     if (v === (s.value ?? null) && s.type !== 'secret') this.changes.delete(this.id(s));
     else this.changes.set(this.id(s), { section: s.section, key: s.key, value: v, label: s.label, interrupts: s.interrupts });
-    this.redraw();
-    if (this.live) this.apply(true);
   }
   control(s) {
     const c = this.changes.get(this.id(s));
