@@ -7,7 +7,7 @@ repository.workspace = true
 
 [dependencies]
 argon2 = "0.5"
-axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1"] }
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1", "ws"] }
 frn-common = { path = "../frn-common" }
 getrandom = "0.3"
 hyper = { version = "1", features = ["http1", "server"] }

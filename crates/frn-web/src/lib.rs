@@ -10,6 +10,7 @@ pub use api::{route, ApiConfig, Route};
 pub use auth::Auth;
 pub use http::{refresh, start, Handle};
 pub use serde_json::{json, Value};
+pub use tokio::sync::mpsc;
 
 use frn_common::{ini::Ini, value::parse_bool};
 use std::{net::{IpAddr, SocketAddr}, path::PathBuf};
@@ -23,6 +24,27 @@ pub trait App: Send + Sync + 'static {
     /// The endpoints of the REST API.
     fn routes(&self) -> &'static [Route];
     fn call(&self, method: &str, args: &Value) -> Result<Value, String>;
+    /// More scripts, by name.
+    fn files(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+    /// A page wants to exchange messages without delay.
+    fn stream(&self) -> Result<Stream, String> {
+        Err("There is no such endpoint.".into())
+    }
+}
+
+/// A lasting connection to one page. It ends when either side is dropped.
+pub struct Stream {
+    /// Takes what the page sends. Must not block.
+    pub input: Box<dyn FnMut(Frame) + Send>,
+    pub output: mpsc::Receiver<Frame>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Frame {
+    Text(String),
+    Data(Vec<u8>),
 }
 
 /// The `[Web]` section. The interface itself cannot change it, apart from the

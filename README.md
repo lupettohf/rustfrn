@@ -151,6 +151,17 @@ WebAllowUnsafeSettings=No
 
 These keys can only be changed in the file.
 
+### Talking with the browser
+
+The page of the client has a panel to take part without a radio. *Listen here* plays what the room and
+the radio say. *Microphone* shows a button that works like the one of a radio: hold it with the mouse,
+a finger or the space bar, and talk. The room hears you as this station; so does the radio, if a PTT
+wire is set up and *Use the transmitter* is on. Whoever talks first goes first.
+
+Browsers give the microphone only to pages with HTTPS or on the computer itself. From another
+device, use a reverse proxy with HTTPS, or SSH as under [First start](#first-start). Listening works
+without that. Up to 8 browsers can be connected at a time.
+
 ### Reverse proxy
 
 The password travels unencrypted without HTTPS, so put a proxy in front before opening the
@@ -165,6 +176,10 @@ location /frn/ {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # For talking and listening with the browser
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
 }
 ```
 
@@ -176,11 +191,11 @@ radio.example.org {
 }
 ```
 
-Apache (with `mod_proxy_http` and `mod_headers`):
+Apache (with `mod_proxy_http`, `mod_headers` and, for the voice, version 2.4.47 or later):
 
 ```apache
 ProxyPreserveHost On
-ProxyPass        /frn/ http://127.0.0.1:8024/frn/
+ProxyPass        /frn/ http://127.0.0.1:8024/frn/ upgrade=websocket
 ProxyPassReverse /frn/ http://127.0.0.1:8024/frn/
 RequestHeader set X-Forwarded-Proto expr=%{REQUEST_SCHEME}
 ```
@@ -327,8 +342,6 @@ New keys, all optional:
   how the FRN protocol works.
 - Scripts get data that others have chosen, such as callsigns, as arguments. They have to quote
   them, and must not take an argument that begins with `-` for an option.
-
-`TODO.md` holds the project plan.
 
 ## Licence
 

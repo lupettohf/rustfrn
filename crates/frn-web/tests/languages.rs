@@ -17,7 +17,7 @@ fn quoted<'a>(code: &'a str, start: &'a str, quote: char) -> impl Iterator<Item 
 
 fn page_texts() -> BTreeSet<String> {
     let mut all = BTreeSet::new();
-    for file in ["frn-web/assets/ui.js", "frn-server/assets/server.js", "frn-client/assets/client.js"] {
+    for file in ["frn-web/assets/ui.js", "frn-server/assets/server.js", "frn-client/assets/client.js", "frn-client/assets/voice.js"] {
         let code = read(file);
         all.extend(quoted(&code, "tr(", '\''));
         for args in code.split("count(").skip(1) {

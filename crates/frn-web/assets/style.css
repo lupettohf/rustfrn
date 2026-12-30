@@ -215,6 +215,10 @@ td .small, .any { overflow-wrap: anywhere; }
 .steps [aria-current] > * { color: var(--ink); font-weight: 600; }
 .steps [aria-current] .num { background: var(--press); border-color: var(--press); color: var(--on-press); }
 .steps a:hover span:last-child { text-decoration: underline; }
+.voice .row { gap: .75rem 1.75rem; }
+.voice .meter { flex: 1 1 8rem; max-width: 16rem; width: auto; }
+.talk { min-height: 3.5rem; min-width: 15rem; margin-left: auto; font-size: 1.1rem; font-weight: 600; touch-action: none; user-select: none; -webkit-user-select: none; }
+.talk.on { background: var(--tx); border-color: var(--tx); color: var(--panel); }
 .steps-short, .lead h2, .lead:not(:has(p)) { display: none; }
 .lead:not(:has(p)) + * { border-top: 0; }
 .guide .panel > .lead:has(p) + .pad, .guide .panel > .pad + .pad:not(.lead + .pad) { border-top: 1px solid var(--line); }
@@ -262,6 +266,7 @@ dialog .row { justify-content: flex-end; }
   .tabs a { padding-inline: .55rem; }
   .set { grid-template-columns: minmax(0, 1fr); }
   .steps { display: none; }
+  .talk { flex: 1 0 100%; }
   .steps-short, .lead h2, .lead:not(:has(p)) { display: block; }
   button, a.button, input:not([type=checkbox]), select, .nav a { min-height: 2.75rem; }
 }

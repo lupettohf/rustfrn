@@ -10,7 +10,7 @@ use crate::{
     radio,
 };
 use frn_common::{chan::put_str, id::is_valid_id, ini::Ini};
-use frn_web::{file_lock, json, route, settings::Table, App, Route, Value};
+use frn_web::{file_lock, json, route, settings::Table, App, Route, Stream, Value};
 use std::{
     collections::VecDeque,
     sync::{mpsc::{sync_channel, SyncSender}, OnceLock},
@@ -89,6 +89,13 @@ impl App for WebApp {
     }
     fn routes(&self) -> &'static [Route] {
         &ROUTES
+    }
+    fn files(&self) -> &'static [(&'static str, &'static str)] {
+        &[("voice.js", include_str!("../assets/voice.js")), ("mic.js", include_str!("../assets/mic.js"))]
+    }
+    fn stream(&self) -> Result<Stream, String> {
+        let tx = self.0.clone();
+        self.ask(move |c| c.browsers.join(tx))
     }
     fn call(&self, method: &str, args: &Value) -> Answer {
         // Looking for sound cards and asking the manager take long: not on the
@@ -336,7 +343,7 @@ impl Core {
             "role": role_name(i.role), "rank": i.role, "server_build": i.build, "limit": i.speech_limit,
             "can_move": n.has(flag::MOVE_CLIENT), "can_time": n.has(flag::TEMP_MUTE),
             "transmitting": self.voice.transmitting(), "receiving": self.voice.receiving().map(person),
-            "over_secs": self.voice.over_secs(), "carrier": self.voice.carrier.on,
+            "from_browser": self.voice.talker().is_some(), "over_secs": self.voice.over_secs(), "carrier": self.voice.carrier.on,
             "level": self.voice.level / 327.67, "buffered": self.voice.buffered() * 40,
             "ptt": self.ptt_enabled, "ptt_on": self.wires.ptt_on, "ptt_wired": self.wires.ptt.is_some(), "cos": self.cos_enabled,
             "messages": self.chat.lines, "messages_on": self.cfg.server.messages_from_server,

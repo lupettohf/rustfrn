@@ -800,5 +800,19 @@
 "No audio input (capture) device specified.": "Kein Toneingang eingestellt.",
 "No audio output (playback) device specified": "Kein Tonausgang eingestellt.",
 "Request password": "Passwort anfordern",
-"The FRN network": "Das FRN-Netz"
+"The FRN network": "Das FRN-Netz",
+"From the browser to the server": "Vom Browser zum Server",
+"Wait…": "Warten …",
+"Hold to talk": "Zum Sprechen halten",
+"Voice in this browser": "Sprache in diesem Browser",
+"Listen here": "Hier mithören",
+"Microphone": "Mikrofon",
+"The browser gives the microphone only to pages with HTTPS, or on the computer itself.": "Der Browser gibt das Mikrofon nur an Seiten mit HTTPS oder auf dem Computer selbst.",
+"The browser does not allow the microphone. Change that in the settings of this page in the browser.": "Der Browser erlaubt das Mikrofon nicht. Das lässt sich im Browser in den Einstellungen dieser Seite ändern.",
+"No microphone was found.": "Kein Mikrofon gefunden.",
+"The microphone does not work: {0}": "Das Mikrofon funktioniert nicht: {0}",
+"Somebody else is talking.": "Es spricht gerade jemand anders.",
+"The connection to the server is lost.": "Die Verbindung zum Server ist verloren.",
+"The server has ended the transmission.": "Der Server hat die Sendung beendet.",
+"The server does not let this station talk now.": "Der Server lässt diese Station gerade nicht sprechen."
 }

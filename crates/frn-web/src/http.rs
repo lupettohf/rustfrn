@@ -2,11 +2,14 @@
 use crate::{
     api::{self, ApiConfig, Limiter},
     auth::{origin, Auth},
-    App, Route, WebConfig,
+    App, Frame, Route, Stream, WebConfig,
 };
 use axum::{
     body::{Body, Bytes},
-    extract::{Path, State},
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Path, State,
+    },
     http::{header, request::Parts, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri},
     middleware::{from_fn_with_state, Next},
     response::{IntoResponse, Response},
@@ -20,7 +23,7 @@ use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, Once, OnceLock, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{oneshot, Semaphore};
 
@@ -28,6 +31,13 @@ const MAX_BODY: usize = 128 * 1024;
 const MAX_CONNECTIONS: usize = 64;
 /// One address may not take all of them. Browsers open about six.
 const MAX_PER_ADDRESS: usize = 16;
+/// Pages that talk or listen at the same time.
+const MAX_STREAMS: usize = 8;
+const MAX_FRAME: usize = 4096;
+/// How often a stream is checked, and what it may send meanwhile; voice needs
+/// 25 messages a second.
+const STREAM_CHECK: Duration = Duration::from_secs(5);
+const STREAM_FRAMES: u32 = 1000;
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
     connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -39,6 +49,7 @@ struct Web {
     log: Arc<Logger>,
     /// Password checks use much memory and time: one after the other.
     checking: Semaphore,
+    streams: Arc<Semaphore>,
     api: RwLock<ApiConfig>,
     limiter: Limiter,
 }
@@ -115,7 +126,7 @@ pub fn start(cfg: &WebConfig, app: Arc<dyn App>, log: Arc<Logger>) -> Option<Han
         let cookie = format!("{kind}_{}", cfg.listen.first().map_or(0, SocketAddr::port));
         let listen = cfg.listen.clone();
         let api = RwLock::new(cfg.api.clone());
-        let web = Arc::new(Web { cfg, cookie, auth, app, log, checking: Semaphore::new(1), api, limiter: Limiter::default() });
+        let web = Arc::new(Web { cfg, cookie, auth, app, log, checking: Semaphore::new(1), streams: Arc::new(Semaphore::new(MAX_STREAMS)), api, limiter: Limiter::default() });
         let _ = shared.set(web.clone());
         rt.block_on(async move {
             let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -211,7 +222,8 @@ async fn listener(a: SocketAddr, router: Router, slots: Arc<Semaphore>, visitors
                 .timer(TokioTimer::new())
                 .header_read_timeout(Duration::from_secs(10))
                 .max_buf_size(32 * 1024)
-                .serve_connection(TokioIo::new(s), service);
+                .serve_connection(TokioIo::new(s), service)
+                .with_upgrades();
             // No connection may hold a slot for ever.
             let _ = tokio::time::timeout(Duration::from_secs(600), c).await;
         });
@@ -219,7 +231,7 @@ async fn listener(a: SocketAddr, router: Router, slots: Arc<Semaphore>, visitors
 }
 
 fn router(web: Arc<Web>) -> Router {
-    let pages = Router::new()
+    let mut pages = Router::new()
         .route("/", get(index))
         .route("/style.css", get(|| async { asset("text/css; charset=utf-8", include_str!("../assets/style.css")) }))
         .route("/ui.js", get(|| async { asset("text/javascript; charset=utf-8", include_str!("../assets/ui.js")) }))
@@ -232,7 +244,11 @@ fn router(web: Arc<Web>) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/password", post(password))
         .route("/api/access", post(access))
+        .route("/api/stream", get(stream))
         .route("/api/call/{method}", post(call));
+    for (name, text) in web.app.files() {
+        pages = pages.route(&format!("/{name}"), get(|| async { asset("text/javascript; charset=utf-8", text) }));
+    }
     let api = Router::new().route("/api/v1", any(rest)).route("/api/v1/", any(rest)).route("/api/v1/{*path}", any(rest));
     let app = if web.cfg.enabled { pages.merge(api) } else { api };
     let app = app.layer(from_fn_with_state(web.clone(), guard)).with_state(web.clone());
@@ -295,16 +311,20 @@ fn host_allowed(authority: &str, hosts: &[String]) -> bool {
     h == "localhost" || h.parse::<IpAddr>().is_ok() || hosts.contains(&h)
 }
 
+/// Whether the browser names our own page as the sender. Proxies may replace
+/// the host name, so the origin may also be one of the configured names.
+fn own_origin(h: &HeaderMap, authority: &str, hosts: &[String]) -> Option<bool> {
+    let o = h.get("origin")?.to_str().unwrap_or("?");
+    Some(o.split_once("://").is_some_and(|(_, a)| {
+        a.eq_ignore_ascii_case(authority) || hosts.contains(&host_name(a).to_ascii_lowercase())
+    }))
+}
+
 /// Whether a request may change something: sent by our own page, not by
-/// another one that the user has open. Proxies may replace the host name, so
-/// the origin may also be one of the configured names.
+/// another one that the user has open.
 fn from_own_page(h: &HeaderMap, authority: &str, hosts: &[String]) -> bool {
     let get = |k: &str| h.get(k).map(|v| v.to_str().unwrap_or("?"));
-    let origin_ok = get("origin").is_none_or(|o| {
-        o.split_once("://").is_some_and(|(_, a)| {
-            a.eq_ignore_ascii_case(authority) || hosts.contains(&host_name(a).to_ascii_lowercase())
-        })
-    });
+    let origin_ok = own_origin(h, authority, hosts) != Some(false);
     let site_ok = get("sec-fetch-site").is_none_or(|s| s == "same-origin");
     let json = get("content-type").is_some_and(|t| t.split(';').next().is_some_and(|t| t.trim() == "application/json"));
     // Needs a CORS preflight from anywhere else, which is never granted.
@@ -367,6 +387,7 @@ async fn guard(State(w): State<Arc<Web>>, Extension(Peer(peer)): Extension<Peer>
     ] {
         h.insert(k, HeaderValue::from_static(v));
     }
+    h.insert("permissions-policy", HeaderValue::from_static("microphone=(self), camera=(), geolocation=()"));
     h.insert("cross-origin-opener-policy", HeaderValue::from_static("same-origin"));
     h.entry("cross-origin-resource-policy").or_insert(HeaderValue::from_static("same-origin"));
     r
@@ -474,6 +495,67 @@ async fn call(State(w): State<Arc<Web>>, Path(method): Path<String>, headers: He
         }
         Some(Err(e)) => fail(StatusCode::BAD_REQUEST, e),
         None => fail(StatusCode::INTERNAL_SERVER_ERROR, "Internal error."),
+    }
+}
+
+/// Browsers let any page open such a connection, and send our cookie along to
+/// some of them: only our own page may.
+async fn stream(State(w): State<Arc<Web>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    if own_origin(&headers, host, &w.cfg.hosts) != Some(true) {
+        return fail(StatusCode::FORBIDDEN, "The request did not come from this page.");
+    }
+    let Some(token) = w.token(&headers).filter(|t| w.auth.valid(t)).map(str::to_owned) else {
+        return fail(StatusCode::UNAUTHORIZED, "Log in first.");
+    };
+    let Ok(slot) = w.streams.clone().try_acquire_owned() else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "Too many browsers are listening.");
+    };
+    let web = w.clone();
+    match blocking(move || web.app.stream()).await {
+        Some(Ok(s)) => upgrade.max_message_size(MAX_FRAME).max_frame_size(MAX_FRAME).on_upgrade(move |ws| async move {
+            let _slot = slot;
+            pump(ws, s, &w, &token).await;
+        }),
+        Some(Err(e)) => fail(StatusCode::NOT_FOUND, e),
+        None => fail(StatusCode::INTERNAL_SERVER_ERROR, "Internal error."),
+    }
+}
+
+/// Carries messages both ways until one side ends or the login does.
+async fn pump(mut ws: WebSocket, mut s: Stream, w: &Web, token: &str) {
+    let mut check = tokio::time::interval(STREAM_CHECK);
+    let (mut heard, mut frames) = (Instant::now(), 0);
+    loop {
+        let out = tokio::select! {
+            m = ws.recv() => {
+                heard = Instant::now();
+                frames += 1;
+                match m {
+                    _ if frames > STREAM_FRAMES => return,
+                    Some(Ok(Message::Text(t))) => (s.input)(Frame::Text(t.as_str().to_owned())),
+                    Some(Ok(Message::Binary(b))) => (s.input)(Frame::Data(b.into())),
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                }
+                continue;
+            }
+            f = s.output.recv() => match f {
+                Some(Frame::Text(t)) => Message::Text(t.into()),
+                Some(Frame::Data(d)) => Message::Binary(d.into()),
+                None => return,
+            },
+            _ = check.tick() => {
+                frames = 0;
+                if heard.elapsed() > 4 * STREAM_CHECK || !w.auth.valid(token) {
+                    return;
+                }
+                Message::Ping(Bytes::new())
+            }
+        };
+        if !matches!(tokio::time::timeout(STREAM_CHECK, ws.send(out)).await, Ok(Ok(()))) {
+            return;
+        }
     }
 }
 

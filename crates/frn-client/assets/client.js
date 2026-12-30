@@ -1,4 +1,5 @@
 import { client, describe, head, h, tr, icon, call, act, ask, field, duration, menu, table, messages, message, air, run, link, span, when, Settings, Assistant, assistantLink, toast } from './ui.js';
+import { voice, listen, microphone, barred, press, release } from './voice.js';
 
 // ---- devices of the computer
 
@@ -110,7 +111,7 @@ function connection(s) {
 }
 
 function onAir(s) {
-  if (s.transmitting) return air({ kind: 'tx', what: tr('From the radio to the server'), who: s.callsign, from: s.room, secs: s.over_secs, limit: s.limit || 300 });
+  if (s.transmitting) return air({ kind: 'tx', what: s.from_browser ? tr('From the browser to the server') : tr('From the radio to the server'), who: s.callsign, from: s.room, secs: s.over_secs, limit: s.limit || 300 });
   if (s.receiving) return air({ kind: 'rx', what: tr('From the server to the radio'), who: s.receiving.callsign || tr('Unknown'), from: describe(s.receiving), secs: s.over_secs, limit: s.limit || 300 });
   const c = connection(s);
   return air({ what: s.state === 'online' ? s.room : c.text, who: s.state === 'online' ? (s.carrier ? tr('Signal on the radio') : tr('Quiet')) : tr('Off the air'), from: c.place });
@@ -133,6 +134,22 @@ const meter = (s) => {
 };
 const signal = (s) => h('span.tag', { class: s.ptt_on ? 'tx' : s.carrier ? 'rx' : null }, s.ptt_on ? tr('transmitter on') : s.carrier ? tr('signal') : tr('no signal'));
 
+/** Listening and talking with the browser. The button works like the one of a radio. */
+function talking(s) {
+  const toggle = (label, help, on, set, disabled) => h('label.check', null, h('input.switch', { type: 'checkbox', role: 'switch', checked: on, disabled, onchange: (ev) => set(ev.target.checked) }),
+    h('span', null, label, help ? h('div.soft.small', null, help) : null));
+  const key = (what) => (ev) => { if (ev.key === ' ' || ev.key === 'Enter') { ev.preventDefault(); if (!ev.repeat) what(); } };
+  const label = { wait: tr('Wait…'), on: tr('On the air') }[voice.talk] || tr('Hold to talk');
+  return h('section.panel.voice', { 'aria-label': tr('Voice in this browser') }, h('div.pad.row', null,
+    toggle(tr('Listen here'), '', voice.listening, listen),
+    toggle(tr('Microphone'), barred(), !!voice.mic, microphone, !!barred()),
+    voice.mic === 'on' ? [
+      h('progress.meter', { id: 'mic-level', max: 100, value: Math.min(voice.level, 100), 'aria-label': tr('Microphone') }),
+      h('button.talk', { type: 'button', class: voice.talk === 'on' ? 'on' : null, disabled: s.state !== 'online',
+        onpointerdown: (ev) => { if (ev.button === 0) { ev.target.setPointerCapture(ev.pointerId); press(); } }, onpointerup: release, onpointercancel: release, onlostpointercapture: release,
+        onkeydown: key(press), onkeyup: key(release), onblur: release, oncontextmenu: (ev) => ev.preventDefault() }, label)] : null));
+}
+
 function station(s) {
   const c = connection(s);
   const toggle = (label, help, on, method, disabled) => h('label.check', null, h('input.switch', { type: 'checkbox', role: 'switch', checked: on, disabled, onchange: (ev) => act(() => call(method, { on: ev.target.checked })) }),
@@ -148,6 +165,7 @@ function station(s) {
           h('button', { type: 'button', onclick: () => act(() => call('work', { on: false })) }, tr('Disconnect'))]
           : h('button.main', { type: 'button', onclick: () => act(() => call('work', { on: true })) }, tr('Connect')))),
     onAir(s),
+    talking(s),
     problems(s),
     s.notice ? h('p.note', null, h('strong', null, tr('Notice of the room:')), s.notice) : null,
     h('div.pair', null,

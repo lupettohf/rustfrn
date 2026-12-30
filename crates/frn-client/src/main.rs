@@ -1,4 +1,5 @@
 mod audio;
+mod browser;
 mod channel;
 mod cli;
 mod config;

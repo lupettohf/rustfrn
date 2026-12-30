@@ -21,6 +21,10 @@ use std::{
 const RX_GAP: Duration = Duration::from_secs(10);
 const MAX_JOBS: usize = 50;
 /// After `PttMaxTime` the server must be quiet for this long.
+/// A browser may be this far ahead with its sound.
+const MAX_AHEAD: usize = 75;
+/// A browser that sends nothing for this long has stopped talking.
+const BROWSER_GAP: Duration = Duration::from_secs(2);
 /// No answer to a request for this long while the server is idle: refused.
 const REFUSED: Duration = Duration::from_millis(1500);
 const PTT_REST: Duration = Duration::from_secs(10);
@@ -73,6 +77,10 @@ impl Carrier {
 }
 
 struct Tx {
+    /// The browser that talks, instead of the radio.
+    from: Option<u64>,
+    /// When it last sent sound.
+    fed: Instant,
     approved: bool,
     /// The carrier is gone, only buffered sound is left.
     ending: bool,
@@ -101,6 +109,13 @@ struct Rx {
     rec: Option<Recording>,
 }
 
+/// The voice of a browser on its way to the radio.
+#[derive(Default)]
+struct Relay {
+    queue: VecDeque<Block>,
+    ended: bool,
+}
+
 struct Play {
     id: u64,
     /// Silent blocks sent first, while the other radio opens its squelch.
@@ -125,6 +140,7 @@ pub struct Voice {
     refused: bool,
     retry_at: Option<Instant>,
     rx: Option<Rx>,
+    relay: Option<Relay>,
     play: Option<Play>,
     play_id: u64,
     pub jobs: VecDeque<Clip>,
@@ -155,6 +171,7 @@ impl Voice {
             refused: false,
             retry_at: None,
             rx: None,
+            relay: None,
             play: None,
             play_id: 0,
             jobs: VecDeque::new(),
@@ -180,6 +197,11 @@ impl Voice {
             r.queue.clear();
             r.ended = true;
         }
+        self.relay = None;
+    }
+    /// The browser that is talking.
+    pub fn talker(&self) -> Option<u64> {
+        self.tx.as_ref()?.from
     }
     pub fn transmitting(&self) -> bool {
         self.tx.is_some()
@@ -291,7 +313,7 @@ impl Core {
         let after_approval = self.cfg.audio.after_approval;
         let v = &mut self.voice;
         match &mut v.tx {
-            Some(t) if !t.ending => {
+            Some(t) if !t.ending && t.from.is_none() => {
                 if t.approved || !after_approval {
                     let mut b = *b;
                     t.chain.run(&mut b);
@@ -313,7 +335,15 @@ impl Core {
                 }
             }
         }
+        // The beginning was kept until it was certain that this is a carrier.
+        if change == Some(true) && !self.voice.history.is_empty() {
+            self.voice.history.iter().for_each(|b| self.browsers.hear(b, None));
+        } else if self.voice.carrier.on {
+            self.browsers.hear(b, None);
+        }
         match change {
+            // The radio gets its turn when the browser has finished.
+            _ if self.voice.talker().is_some() => {}
             Some(true) => self.carrier_on(),
             Some(false) => self.carrier_off(),
             None => {}
@@ -336,13 +366,13 @@ impl Core {
             return;
         }
         if self.net.online() {
-            self.request_tx();
+            self.request_tx(None);
         } else {
             self.voice.on_release = Some(Sound::NoConnection);
         }
     }
 
-    fn request_tx(&mut self) {
+    fn request_tx(&mut self, from: Option<u64>) {
         let now = Instant::now();
         self.voice.on_release = None;
         self.voice.retry_at = None;
@@ -350,7 +380,7 @@ impl Core {
         let mut chain = Chain::new(&self.cfg.audio.input);
         let mut queue = VecDeque::new();
         queue.extend(self.clip(Sound::ServerBot, None).into_iter().flat_map(|c| c.blocks).take(125));
-        if !self.cfg.audio.after_approval {
+        if !self.cfg.audio.after_approval && from.is_none() {
             queue.extend(self.voice.history.drain(..).map(|mut b| {
                 chain.run(&mut b);
                 b
@@ -365,6 +395,8 @@ impl Core {
             self.log.log("TX is requested");
         }
         self.voice.tx = Some(Tx {
+            from,
+            fed: now,
             approved: false,
             ending: false,
             queue,
@@ -388,7 +420,12 @@ impl Core {
         if self.cfg.system.log.tx {
             self.log.log("TX is approved and started");
         }
+        let from = t.from;
         self.set_wires(|w| w.light_on = true);
+        if let Some(id) = from {
+            self.browsers.tell(id, "on", None);
+            self.start_relay();
+        }
         self.hook("TXSTART", &self.myself(), 0);
         let r = &self.cfg.recorder;
         if r.enabled && r.from_radio {
@@ -432,6 +469,12 @@ impl Core {
             let mut frame = if short { b"TX8\r\n".to_vec() } else { b"TX1\r\n".to_vec() };
             for _ in 0..per_frame {
                 let b = t.queue.pop_front().unwrap_or(SILENT);
+                if t.from.is_some() {
+                    self.browsers.hear(&b, t.from);
+                    if let Some(r) = &mut self.voice.relay {
+                        r.queue.push_back(b);
+                    }
+                }
                 let pcm: [i16; BLOCK] = std::array::from_fn(|i| to_i16(b[i]));
                 frame.extend(t.enc.encode_block(&pcm));
                 t.blocks += 1;
@@ -451,6 +494,83 @@ impl Core {
                 }
             }
             self.send(frame);
+            if self.voice.relay.is_some() {
+                self.poke();
+            }
+        }
+    }
+
+    // ---- browser to server and radio
+
+    pub fn browser_talk(&mut self, id: u64) -> Result<(), &'static str> {
+        if self.voice.talker() == Some(id) {
+            return Ok(());
+        }
+        if !self.net.online() {
+            return Err("The client is not connected.");
+        }
+        if self.voice.tx.is_some() || self.voice.rx.is_some() || self.voice.carrier.on {
+            return Err("Somebody else is talking.");
+        }
+        self.request_tx(Some(id));
+        // Everybody in the room is heard on the radio, so this voice is too.
+        // Without a transmitter the talker would only hear an echo.
+        if self.voice.tx.is_some() && self.ptt_enabled && self.wires.ptt.is_some() && self.voice.overrun.is_none() {
+            self.voice.relay = Some(Relay::default());
+        }
+        Ok(())
+    }
+
+    pub fn browser_sound(&mut self, id: u64, b: Block) {
+        if let Some(t) = self.voice.tx.as_mut().filter(|t| t.from == Some(id) && !t.ending) {
+            t.fed = Instant::now();
+            t.queue.push_back(b);
+            if t.queue.len() > MAX_AHEAD {
+                t.queue.pop_front();
+            }
+        }
+    }
+
+    pub fn browser_end(&mut self, id: u64) {
+        if self.voice.tx.as_ref().is_none_or(|t| t.from != Some(id) || t.ending) {
+            return;
+        }
+        let eot = self.clip(Sound::ServerEot, None);
+        if let Some(t) = &mut self.voice.tx {
+            t.ending = true;
+            t.queue.extend(eot.into_iter().flat_map(|c| c.blocks).take(125));
+        }
+    }
+
+    /// A page that was closed or lost its connection does not say so.
+    fn watch_browser(&mut self, now: Instant) {
+        if let Some((id, fed)) = self.voice.tx.as_ref().and_then(|t| Some((t.from?, t.fed))) {
+            if now.saturating_duration_since(fed) > BROWSER_GAP || !self.browsers.has(id) {
+                self.browser_end(id);
+            }
+        }
+    }
+
+    /// Plays the voice to the radio, before anything else that waits.
+    fn start_relay(&mut self) {
+        if self.voice.relay.is_none() {
+            return;
+        }
+        if self.voice.play.as_ref().is_some_and(|p| !p.had_voice) {
+            self.clip_ended();
+            self.audio.send(Cmd::Abort);
+            self.voice.play = None;
+        }
+        if self.voice.play.is_none() {
+            self.start_play(VecDeque::new());
+        }
+    }
+
+    /// The end of a transmission from a browser, which hears no sounds about it.
+    fn browser_done(&mut self, id: u64, why: Option<&str>) {
+        self.browsers.tell(id, "off", why);
+        if self.voice.carrier.on {
+            self.voice.retry_at = Some(Instant::now());
         }
     }
 
@@ -466,14 +586,21 @@ impl Core {
         let Some(t) = self.voice.tx.take() else { return };
         self.send(b"RX0\r\n".to_vec());
         self.voice.jobs_after = Instant::now() + Duration::from_millis(self.cfg.radio.courtesy_delay);
+        let from = t.from;
         if !t.approved {
             self.tx_closed(t);
-            return self.queue_sound(Sound::Reject);
+            return match from {
+                Some(id) => self.browser_done(id, None),
+                None => self.queue_sound(Sound::Reject),
+            };
         }
         if self.cfg.system.log.tx {
             self.log.log(&format!("TX is stopped{}", self.timing(t.started.elapsed(), t.blocks)));
         }
         self.tx_closed(t);
+        if let Some(id) = from {
+            return self.browser_done(id, None);
+        }
         let empty = self.net.list_mode() != flag::NOLIST
             && self.net.count <= 1
             && self.cfg.sounds.list[Sound::CourtesyEmptyNet as usize].1;
@@ -484,6 +611,13 @@ impl Core {
     fn tx_closed(&mut self, t: Tx) {
         self.set_wires(|w| w.light_on = false);
         self.voice.last_activity = Instant::now();
+        if t.from.is_some() {
+            match &mut self.voice.relay {
+                Some(r) if t.approved => r.ended = true,
+                r => *r = None,
+            }
+            self.poke();
+        }
         if t.approved {
             let me = self.myself();
             self.hook("TXSTOP", &me, t.blocks.saturating_mul(40));
@@ -497,7 +631,16 @@ impl Core {
         if self.cfg.system.log.tx && !text.is_empty() {
             self.log.log(&format!("{text}{}", if t.approved { self.timing(t.started.elapsed(), t.blocks) } else { String::new() }));
         }
+        let (from, approved) = (t.from, t.approved);
         self.tx_closed(t);
+        if let Some(id) = from {
+            let why = match sound {
+                Sound::Error => "The connection to the server is lost.",
+                _ if approved => "The server has ended the transmission.",
+                _ => "The server does not let this station talk now.",
+            };
+            return self.browser_done(id, Some(why));
+        }
         if self.voice.carrier.on {
             self.voice.refused = true;
             self.voice.on_release = Some(sound);
@@ -517,8 +660,11 @@ impl Core {
         } else if self.voice.tx.as_ref().is_some_and(|t| t.started.elapsed() > REFUSED) {
             // An approval comes at once, while the server says every half
             // second that nobody is speaking.
+            let radio = self.voice.talker().is_none();
             self.tx_broken("TX is rejected", Sound::Reject);
-            self.ask_again();
+            if radio {
+                self.ask_again();
+            }
         }
     }
 
@@ -540,15 +686,18 @@ impl Core {
     pub fn sound(&mut self, who: Person, data: &[u8]) {
         if let Some(t) = &self.voice.tx {
             let text = if t.approved { "TX have been aborted by server" } else { "TX is rejected" };
+            let radio = t.from.is_none();
             if t.approved {
                 self.send(b"RX0\r\n".to_vec());
             }
             self.tx_broken(text, Sound::Reject);
             self.voice.on_release = None;
-            self.ask_again();
-            let reject = self.clip(Sound::Reject, None);
-            self.voice.jobs.clear();
-            self.voice.jobs.extend(reject);
+            if radio {
+                self.ask_again();
+                let reject = self.clip(Sound::Reject, None);
+                self.voice.jobs.clear();
+                self.voice.jobs.extend(reject);
+            }
         }
         if self.no_sound.contains(&who.id) {
             return;
@@ -586,6 +735,7 @@ impl Core {
             let Ok(c) = c.try_into() else { continue };
             let pcm = r.dec.decode_block(c);
             let mut b: Block = std::array::from_fn(|i| f32::from(pcm[i]));
+            self.browsers.hear(&b, None);
             r.chain.run(&mut b);
             if let Some(rec) = &mut r.rec {
                 let _ = rec.write(&b);
@@ -698,7 +848,7 @@ impl Core {
         let id = self.voice.play_id;
         // Voice arrives in pieces of 200 ms; two blocks of reserve keep small
         // delays in the network from tearing holes into it.
-        let reserve = if self.voice.rx.is_some() { 2 } else { 0 };
+        let reserve = if self.voice.rx.is_some() || self.voice.relay.is_some() { 2 } else { 0 };
         self.voice.play = Some(Play {
             id,
             lead: (self.cfg.radio.ctcss_wake as usize).div_ceil(40).max(reserve),
@@ -768,6 +918,18 @@ impl Core {
                     self.log.log(&format!("Service sound is started: {}", c.label));
                 }
                 continue;
+            } else if let Some(r) = &mut self.voice.relay {
+                p.had_voice = true;
+                letter = 'R';
+                out.extend(r.queue.drain(..n.min(r.queue.len())));
+                if out.is_empty() {
+                    if r.ended {
+                        self.voice.relay = None;
+                        continue;
+                    }
+                    p.starved = true;
+                    return;
+                }
             } else if let Some(r) = &mut self.voice.rx {
                 p.had_voice = true;
                 letter = 'R';
@@ -820,7 +982,7 @@ impl Core {
         self.voice.on_release = None;
         self.voice.carrier.reset(now, self.cfg.radio.settling, !(p.had_voice && self.voice.refused));
         self.voice.refused = false;
-        if self.voice.rx.is_some() {
+        if self.voice.rx.is_some() || self.voice.relay.is_some() {
             // Somebody began to speak while the last sound was fading out.
             self.start_play(VecDeque::new());
         }
@@ -830,6 +992,7 @@ impl Core {
     pub fn stop_voice(&mut self) {
         self.finish_recordings();
         self.voice.rx = None;
+        self.voice.relay = None;
         if self.voice.play.take().is_some() {
             self.set_wires(|w| w.ptt_on = false);
         }
@@ -892,6 +1055,7 @@ impl Core {
         self.limit_ptt(now);
         self.watch_audio(now);
         self.watch_refused();
+        self.watch_browser(now);
         self.tx_tick(now);
         if self.voice.rx.as_ref().is_some_and(|r| r.last.elapsed() > RX_GAP) {
             self.poke();
@@ -915,7 +1079,7 @@ impl Core {
             self.voice.carrier.armed = true;
         }
         if self.net.online() && self.voice.carrier.on && (retry || self.voice.on_release == Some(Sound::NoConnection)) {
-            self.request_tx();
+            self.request_tx(None);
         }
     }
 

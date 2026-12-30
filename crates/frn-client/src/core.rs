@@ -2,6 +2,7 @@
 //! network, the sound card, the command channel and the clock.
 use crate::{
     audio::{self, Audio},
+    browser::Browsers,
     channel::{Amplitude, Listeners},
     config::{Config, LogList},
     dtmf::{self, Matcher},
@@ -156,6 +157,7 @@ pub struct Core {
     informer_at: Instant,
     informer_pos: usize,
     pub chat: crate::web::Chat,
+    pub browsers: Browsers,
     web: Option<frn_web::Handle>,
 }
 
@@ -191,6 +193,7 @@ impl Core {
             informer_at: Instant::now() + Duration::from_secs(cfg.informer.interval),
             informer_pos: 0,
             chat: Default::default(),
+            browsers: Browsers::default(),
             web: None,
             last_not_found: None,
             started: Instant::now(),
