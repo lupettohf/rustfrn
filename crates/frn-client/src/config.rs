@@ -816,7 +816,10 @@ impl Radio {
             lost_time: r.int("CarrierLostTime", 0, 0, 60_000) as u64,
             init_protect: r.int("InitCarrierProtectTime", 0, 0, 60_000) as u64,
             courtesy_delay: r.int("CourtesyDelay", 0, 0, 2000) as u64,
-            ptt_max: r.int("PttMaxTime", 600, 10, 3600) as u64,
+            ptt_max: {
+                let radio = crate::usrp::target(&r.text("PTT")).is_some();
+                (r.int("PttMaxTime", 600, 10, 3600) as u64).min(if radio { crate::usrp::MAX_TIME } else { u64::MAX })
+            },
             settling: r.int("SquelchSettlingTime", 1, 1, 10_000) as u64,
             dtmf_commands: r.text("DtmfCommands"),
             dtmf_timeout: r.pos("DtmfTimeout", 15, 1, 60),
@@ -833,9 +836,11 @@ impl Audio {
         let stream = |d: &str| {
             let k = |s: &str| format!("{d}{s}");
             let or = |v: i64, d: i64| if v < 0 { d } else { v };
+            let device = r.text(&k("Device"));
+            let fixed = gsm_pass || crate::usrp::target(&device).is_some();
             Stream {
-                device: r.text(&k("Device")),
-                rate: if gsm_pass { 8000 } else { r.pos(&k("SampleRate"), 44_100, 4000, 192_000) as u32 },
+                device,
+                rate: if fixed { 8000 } else { r.pos(&k("SampleRate"), 44_100, 4000, 192_000) as u32 },
                 quality: choice(&r.text(&k("Quality")), &["NONE", "LOW", "MEDIUM", "HIGH", "SUPER"]).unwrap_or(4) as u8,
                 factor: (r.raw(&k("Factor")).unwrap_or(2).clamp(1, 5) as u64) as usize,
                 gain: if gsm_pass && d == "Out" { 1.0 } else { r.float(&k("GainK"), if d == "In" { 0.01 } else { 0.001 }) },

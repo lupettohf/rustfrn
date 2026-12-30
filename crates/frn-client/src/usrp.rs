@@ -26,6 +26,10 @@ const TAIL: Duration = Duration::from_millis(80);
 /// Sound that nobody has read is dropped after 200 ms.
 const MAX_HEARD: usize = 10 * SAMPLES;
 const RETRY: Duration = Duration::from_secs(2);
+/// The program repeats the state of the transmitter twice a second.
+const HUNG: Duration = Duration::from_secs(3);
+/// The radio ends a transmission after 180 s, and says nothing.
+pub const MAX_TIME: u64 = 175;
 
 /// The address in a device name such as `USRP:12.152.116.66`; `None` inside
 /// for any radio.
@@ -47,31 +51,131 @@ fn own_address(to: Ipv4Addr) -> Option<Ipv4Addr> {
     }
 }
 
-/// The address of the radio and ours. A radio has 12.x.y.z and gives the
-/// computer 13.x.y.z. Those belong to others on the Internet, where nothing may
-/// go once the radio is unplugged.
-fn addresses(to: Option<Ipv4Addr>) -> Option<(Ipv4Addr, Ipv4Addr)> {
+/// The way to a radio.
+#[derive(Clone, Debug, PartialEq)]
+struct Route {
+    radio: Ipv4Addr,
+    own: Ipv4Addr,
+    /// The network adapter, where a socket can be tied to it.
+    adapter: Option<String>,
+}
+
+/// A radio has 12.x.y.z and gives the computer 13.x.y.z, or has a fixed
+/// address and gives the next one. The first belong to others on the Internet,
+/// where nothing may go when there is no radio.
+fn route(to: Option<Ipv4Addr>) -> Option<Route> {
     // Every such radio takes the way to this one.
     let own = own_address(to.unwrap_or(Ipv4Addr::new(12, 255, 255, 254)))?;
     let [net, a, b, c] = own.octets();
     let paired = (net == 13).then_some(Ipv4Addr::new(12, a, b, c));
-    match to {
-        None => paired.map(|r| (r, own)),
-        Some(r) if paired == Some(r) || r.is_private() || r.is_loopback() || r.is_link_local() => Some((r, own)),
-        Some(_) => None,
+    let radio = to.or(paired)?;
+    if radio.is_loopback() {
+        return Some(Route { radio, own, adapter: None });
     }
+    let next = radio.is_private() && u32::from(own) == u32::from(radio) + 1;
+    if paired != Some(radio) && !next {
+        return None;
+    }
+    Some(Route { radio, own, adapter: adapter(own)? })
+}
+
+/// The network adapter with this address, if it can be a radio: one on USB.
+#[cfg(target_os = "linux")]
+fn adapter(own: Ipv4Addr) -> Option<Option<String>> {
+    let name = adapter_name(own)?;
+    let usb = std::fs::read_link(format!("/sys/class/net/{name}/device/subsystem")).is_ok_and(|p| p.ends_with("usb"));
+    // Nothing on the loopback adapter leaves the computer.
+    (usb || name == "lo").then_some(Some(name))
+}
+
+#[cfg(target_os = "linux")]
+fn adapter_name(own: Ipv4Addr) -> Option<String> {
+    let mut list = std::ptr::null_mut();
+    // SAFETY: fills in a list that is freed below and not used after that.
+    if unsafe { libc::getifaddrs(&raw mut list) } != 0 {
+        return None;
+    }
+    let (mut at, mut found) = (list, None);
+    while !at.is_null() && found.is_none() {
+        // SAFETY: an entry of the list; its address is checked for null and has
+        // the type that its family tells, and its name ends with a zero.
+        unsafe {
+            let e = &*at;
+            if !e.ifa_addr.is_null() && i32::from((*e.ifa_addr).sa_family) == libc::AF_INET {
+                let a = e.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned();
+                if u32::from_be(a.sin_addr.s_addr) == u32::from(own) {
+                    found = std::ffi::CStr::from_ptr(e.ifa_name).to_str().ok().map(String::from);
+                }
+            }
+            at = e.ifa_next;
+        }
+    }
+    // SAFETY: the list from above.
+    unsafe { libc::freeifaddrs(list) };
+    // An address may have a label such as "eth0:1".
+    found.map(|n| n.split(':').next().unwrap_or_default().into())
+}
+
+/// Without tying it: Windows itself takes and sends packets only at the
+/// adapter that has the address. A radio gives 13.x.y.z for the computer
+/// alone, unlike the networks of others.
+#[cfg(windows)]
+fn adapter(own: Ipv4Addr) -> Option<Option<String>> {
+    (own.octets()[0] != 13 || prefix(own) == Some(32)).then_some(None)
+}
+
+/// How many bits of an address of this computer are those of its network.
+#[cfg(windows)]
+fn prefix(own: Ipv4Addr) -> Option<u8> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetUnicastIpAddressTable, MIB_UNICASTIPADDRESS_TABLE};
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
+    let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
+    // SAFETY: fills in a table with as many rows as it tells, freed after use.
+    unsafe {
+        if GetUnicastIpAddressTable(AF_INET, &raw mut table) != 0 || table.is_null() {
+            return None;
+        }
+        let first = (&raw const (*table).Table).cast::<windows_sys::Win32::NetworkManagement::IpHelper::MIB_UNICASTIPADDRESS_ROW>();
+        let rows = std::slice::from_raw_parts(first, (*table).NumEntries as usize);
+        let found = rows.iter().find(|r| u32::from_be(r.Address.Ipv4.sin_addr.S_un.S_addr) == u32::from(own)).map(|r| r.OnLinkPrefixLength);
+        FreeMibTable(table.cast());
+        found
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn adapter(_: Ipv4Addr) -> Option<Option<String>> {
+    None
+}
+
+/// Lets packets pass only through this adapter.
+#[cfg(target_os = "linux")]
+fn tie(s: &UdpSocket, adapter: &str) -> Result<(), Error> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: an open socket and a name with its length.
+    let r = unsafe {
+        libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_BINDTODEVICE, adapter.as_ptr().cast(), adapter.len() as libc::socklen_t)
+    };
+    if r == 0 { Ok(()) } else { Err(Error::last_os_error()) }
+}
+#[cfg(not(target_os = "linux"))]
+fn tie(_: &UdpSocket, _: &str) -> Result<(), Error> {
+    Ok(())
 }
 
 /// Whether a radio is connected.
 pub fn found() -> bool {
-    addresses(None).is_some()
+    route(None).is_some()
 }
 
 struct State {
+    /// The radio with this address,
+    to: Option<Ipv4Addr>,
+    /// or any, when that one is not there.
+    any: bool,
     socket: Option<Arc<UdpSocket>>,
-    /// Why there is none.
-    error: String,
-    tried: bool,
+    /// Why there is none; nothing while the first attempt is under way.
+    error: Option<String>,
     closed: bool,
     heard: VecDeque<i16>,
     /// The squelch of the radio is open, as of the last packet.
@@ -82,6 +186,17 @@ struct State {
     /// When sound was last sent.
     sent: Option<Instant>,
     key: bool,
+    /// When the program last said so.
+    key_said: Instant,
+}
+impl State {
+    fn route(&self) -> Option<Route> {
+        self.to.and_then(|a| route(Some(a))).or_else(|| self.any.then(|| route(None)).flatten())
+    }
+    /// A program that hangs must not keep the transmitter on.
+    fn on(&self) -> bool {
+        self.key && !self.closed && self.key_said.elapsed() < HUNG
+    }
 }
 
 struct Shared {
@@ -95,26 +210,37 @@ impl Shared {
     fn wait<'a>(&self, s: MutexGuard<'a, State>, t: Duration) -> MutexGuard<'a, State> {
         self.changed.wait_timeout(s, t).unwrap_or_else(PoisonError::into_inner).0
     }
+    fn wait_while<'a>(&self, s: MutexGuard<'a, State>, t: Duration, f: impl Fn(&State) -> bool) -> MutexGuard<'a, State> {
+        self.changed.wait_timeout_while(s, t, |s| f(s)).unwrap_or_else(PoisonError::into_inner).0
+    }
 }
 
 /// The connection to one radio, shared by sound card, PTT and COS. Dropping
 /// the last one switches the transmitter off.
 pub struct Link(Arc<Shared>);
 
-type Known = Vec<(Option<Ipv4Addr>, Weak<Link>)>;
-static LINKS: Mutex<Known> = Mutex::new(Vec::new());
+static LINKS: Mutex<Vec<Weak<Link>>> = Mutex::new(Vec::new());
 
 impl Link {
     pub fn get(to: Option<Ipv4Addr>) -> Arc<Self> {
         let mut all = LINKS.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|(_, l)| l.strong_count() > 0);
-        if let Some(l) = all.iter().find(|(t, _)| *t == to).and_then(|(_, l)| l.upgrade()) {
-            return l;
+        all.retain(|l| l.strong_count() > 0);
+        let live: Vec<_> = all.iter().filter_map(Weak::upgrade).collect();
+        // Only one can use a radio: "any" and an address mean the same one.
+        let same = |l: &&Arc<Self>| l.0.lock().to == to;
+        let other = |l: &&Arc<Self>| to.is_none() || l.0.lock().to.is_none();
+        if let Some(l) = live.iter().find(same).or_else(|| live.iter().find(other)) {
+            let mut s = l.0.lock();
+            s.any |= to.is_none();
+            s.to = s.to.or(to);
+            drop(s);
+            return l.clone();
         }
         let state = State {
+            to,
+            any: to.is_none(),
             socket: None,
-            error: String::new(),
-            tried: false,
+            error: None,
             closed: false,
             heard: VecDeque::new(),
             open: false,
@@ -123,22 +249,21 @@ impl Link {
             play: VecDeque::new(),
             sent: None,
             key: false,
+            key_said: Instant::now(),
         };
         let shared = Arc::new(Shared { state: Mutex::new(state), changed: Condvar::new() });
         let (a, b) = (shared.clone(), shared.clone());
-        std::thread::spawn(move || receive(&a, to));
+        std::thread::spawn(move || receive(&a));
         std::thread::spawn(move || send(&b));
         let l = Arc::new(Self(shared));
-        all.push((to, Arc::downgrade(&l)));
+        all.push(Arc::downgrade(&l));
         l
     }
     /// Switches the transmitter of the radio.
     pub fn key(&self, on: bool) -> Result<(), Error> {
         let mut s = self.0.lock();
-        if s.key != on {
-            s.key = on;
-            self.0.changed.notify_all();
-        }
+        (s.key, s.key_said) = (on, Instant::now());
+        self.0.changed.notify_all();
         ready(&s)
     }
     /// Whether the radio receives a signal.
@@ -155,26 +280,42 @@ impl Drop for Link {
 }
 
 fn ready(s: &State) -> Result<(), Error> {
-    // Not a fault while the first attempt is under way.
-    if s.socket.is_some() || !s.tried { Ok(()) } else { Err(Error::new(ErrorKind::NotConnected, s.error.clone())) }
+    match &s.error {
+        Some(e) if s.socket.is_none() => Err(Error::new(ErrorKind::NotConnected, e.clone())),
+        _ => Ok(()),
+    }
 }
 
-fn dial(to: Option<Ipv4Addr>) -> Result<UdpSocket, String> {
-    let (radio, own) = addresses(to).ok_or("The radio is not connected, or not in its USB network mode")?;
-    let s = UdpSocket::bind((own, PORTS.1)).map_err(|e| match e.kind() {
-        ErrorKind::AddrInUse => format!("Another program already uses the radio (UDP port {})", PORTS.1),
-        _ => e.to_string(),
-    })?;
+const ABSENT: &str = "The radio is not connected, or not in its USB network mode";
+
+fn dial(to: Option<&Route>) -> Result<UdpSocket, String> {
+    let to = to.ok_or(ABSENT)?;
+    let mut tries = 0;
+    let s = loop {
+        match UdpSocket::bind((to.own, PORTS.1)) {
+            // A connection that has just ended may still have it.
+            Err(e) if e.kind() == ErrorKind::AddrInUse && tries < 25 => tries += 1,
+            Err(e) if e.kind() == ErrorKind::AddrInUse => {
+                return Err(format!("Another program already uses the radio (UDP port {})", PORTS.1));
+            }
+            r => break r.map_err(|e| e.to_string())?,
+        }
+        std::thread::sleep(FRAME);
+    };
     // From now on only packets from there arrive.
-    s.connect((radio, PORTS.0)).and_then(|()| s.set_read_timeout(Some(Duration::from_millis(200)))).map_err(|e| e.to_string())?;
+    to.adapter.as_ref().map_or(Ok(()), |a| tie(&s, a))
+        .and_then(|()| s.connect((to.radio, PORTS.0)))
+        .and_then(|()| s.set_read_timeout(Some(Duration::from_millis(200))))
+        .and_then(|()| s.set_write_timeout(Some(FRAME)))
+        .map_err(|e| e.to_string())?;
     Ok(s)
 }
 
-fn receive(shared: &Shared, to: Option<Ipv4Addr>) {
+fn receive(shared: &Shared) {
     loop {
-        let r = dial(to);
+        let to = shared.lock().route();
+        let r = dial(to.as_ref());
         let mut s = shared.lock();
-        s.tried = true;
         if s.closed {
             return;
         }
@@ -184,7 +325,7 @@ fn receive(shared: &Shared, to: Option<Ipv4Addr>) {
                 s.socket = Some(socket.clone());
                 shared.changed.notify_all();
                 drop(s);
-                let e = listen(shared, &socket, to);
+                let e = listen(shared, &socket, to.as_ref());
                 s = shared.lock();
                 e
             }
@@ -196,12 +337,9 @@ fn receive(shared: &Shared, to: Option<Ipv4Addr>) {
         }
         s.socket = None;
         s.open = false;
-        s.error = error;
+        s.error = Some(error);
         shared.changed.notify_all();
-        let end = Instant::now() + RETRY;
-        while !s.closed && Instant::now() < end {
-            s = shared.wait(s, end.saturating_duration_since(Instant::now()));
-        }
+        s = shared.wait_while(s, RETRY, |s| !s.closed);
         if s.closed {
             return;
         }
@@ -209,7 +347,7 @@ fn receive(shared: &Shared, to: Option<Ipv4Addr>) {
 }
 
 /// Takes packets until the radio is gone; returns the reason.
-fn listen(shared: &Shared, socket: &UdpSocket, to: Option<Ipv4Addr>) -> String {
+fn listen(shared: &Shared, socket: &UdpSocket, to: Option<&Route>) -> String {
     let mut buf = [0; 1024];
     let mut checked = Instant::now();
     loop {
@@ -232,9 +370,9 @@ fn listen(shared: &Shared, socket: &UdpSocket, to: Option<Ipv4Addr>) -> String {
         }
         if checked.elapsed() > Duration::from_secs(1) {
             checked = Instant::now();
-            let own = socket.local_addr().map(|a| a.ip());
-            if addresses(to).is_none_or(|(_, a)| own.as_ref().ok() != Some(&IpAddr::V4(a))) {
-                return "The radio is not connected, or not in its USB network mode".into();
+            let now = shared.lock().route();
+            if now.as_ref() != to {
+                return ABSENT.into();
             }
         }
     }
@@ -290,54 +428,56 @@ fn send(shared: &Shared) {
     let mut greeted: Option<Instant> = None;
     let mut s = shared.lock();
     loop {
-        let socket = s.socket.clone();
-        let mut put = |on: bool, sound: Vec<i16>| {
-            if let Some(k) = &socket {
-                let _ = k.send(&Packet { seq, on, sound }.encode());
-            }
-            seq = seq.wrapping_add(1);
-        };
-        let on = s.key && !s.closed;
+        let (socket, on, closed) = (s.socket.clone(), s.on(), s.closed);
+        let now = Instant::now();
+        let mut out = Vec::new();
         if keyed && !on {
             // Twice, should one get lost.
-            put(false, vec![0; SAMPLES]);
-            put(false, vec![0; SAMPLES]);
+            out = vec![(false, vec![0; SAMPLES]); 2];
             keyed = false;
-        }
-        if s.closed {
+        } else if closed {
             return;
-        }
-        let now = Instant::now();
-        if !on && s.play.is_empty() {
+        } else if !on && s.play.is_empty() {
+            due = now;
             // Shows the radio where to send its sound, and us whether it listens.
             if socket.is_none() {
                 greeted = None;
             } else if greeted.is_none_or(|t| now - t > Duration::from_secs(5)) {
                 greeted = Some(now);
-                put(false, vec![0; SAMPLES]);
+                out.push((false, vec![0; SAMPLES]));
             }
-            due = now;
-            s = shared.wait(s, Duration::from_secs(1));
-            continue;
-        }
-        if now < due {
+            if out.is_empty() {
+                s = shared.wait(s, Duration::from_secs(1));
+                continue;
+            }
+        } else if now < due {
             drop(s);
             std::thread::sleep(due - now);
             s = shared.lock();
             continue;
+        } else {
+            let n = s.play.len().min(SAMPLES);
+            if n > 0 {
+                s.sent = Some(now);
+            }
+            let mut sound: Vec<i16> = s.play.drain(..n).collect();
+            sound.resize(SAMPLES, 0);
+            if on {
+                out.push((true, sound));
+                keyed = true;
+            }
+            shared.changed.notify_all();
+            due = if now - due > 5 * FRAME { now + FRAME } else { due + FRAME };
         }
-        let n = s.play.len().min(SAMPLES);
-        if n > 0 {
-            s.sent = Some(now);
+        // Sending may take time, which must not hold up the others.
+        drop(s);
+        for (on, sound) in out {
+            if let Some(k) = &socket {
+                let _ = k.send(&Packet { seq, on, sound }.encode());
+            }
+            seq = seq.wrapping_add(1);
         }
-        let mut sound: Vec<i16> = s.play.drain(..n).collect();
-        sound.resize(SAMPLES, 0);
-        if on {
-            put(true, sound);
-            keyed = true;
-        }
-        shared.changed.notify_all();
-        due = if now - due > 5 * FRAME { now + FRAME } else { due + FRAME };
+        s = shared.lock();
     }
 }
 
@@ -354,11 +494,7 @@ pub struct Card {
 impl Card {
     pub fn open(to: Option<Ipv4Addr>, capture: bool, channels: u32, ms: u32) -> Result<Self, OpenError> {
         let link = Link::get(to);
-        let end = Instant::now() + Duration::from_secs(1);
-        let mut s = link.0.lock();
-        while !s.tried && Instant::now() < end {
-            s = link.0.wait(s, Duration::from_millis(100));
-        }
+        let mut s = link.0.wait_while(link.0.lock(), Duration::from_secs(1), |s| s.socket.is_none() && s.error.is_none());
         if s.socket.is_none() {
             return Err(OpenError::NotFound);
         }
@@ -404,7 +540,7 @@ impl Card {
         let shared = &self.link.0;
         let mut s = shared.lock();
         if s.socket.is_none() {
-            return Err(s.error.clone());
+            return Err(s.error.clone().unwrap_or_default());
         }
         if s.play.len() >= self.room {
             s = shared.wait(s, Duration::from_millis(50));
@@ -443,9 +579,11 @@ mod tests {
     fn nothing_goes_to_the_internet() {
         // Without such a radio on this computer these are somebody else's.
         if !found() {
-            assert_eq!(addresses(Some(Ipv4Addr::new(12, 152, 116, 66))), None);
+            assert_eq!(route(Some(Ipv4Addr::new(12, 152, 116, 66))), None);
         }
-        assert_eq!(addresses(Some(Ipv4Addr::new(8, 8, 8, 8))), None);
+        assert_eq!(route(Some(Ipv4Addr::new(8, 8, 8, 8))), None);
+        // Nor to a device of the local network.
+        assert_eq!(route(Some(Ipv4Addr::new(192, 168, 255, 77))), None);
     }
 
     #[test]
@@ -507,7 +645,22 @@ mod tests {
         assert!(out.left() > 0);
         std::thread::sleep(TAIL);
         assert_eq!(out.left(), 0);
-        drop((card, out));
+        // The same radio under its other name; and opened again at once.
+        assert!(Arc::ptr_eq(&link, &Link::get(None)));
+        drop((card, out, link));
+        let link = Link::get(Some(at));
+        drop(Card::open(Some(at), false, 1, 100).ok().unwrap());
+        // A program that hangs says nothing more.
+        link.key(true).unwrap();
+        let start = Instant::now();
+        while start.elapsed() < HUNG - SILENT {
+            next();
+        }
+        assert!(next().0.on);
+        while next().0.on {}
+        assert!(start.elapsed() < HUNG + SILENT);
+        link.key(true).unwrap();
+        while !next().0.on {}
         drop(link);
         while next().0.on {}
     }

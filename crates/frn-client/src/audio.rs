@@ -202,17 +202,14 @@ pub struct Audio {
 
 impl Audio {
     /// The thread ends when the handle is dropped.
-    pub fn start(mut cfg: Config, tone: Option<(f32, f32, bool)>, emit: impl Fn(Event) -> bool + Send + 'static) -> Self {
-        for s in [&mut cfg.input, &mut cfg.output] {
-            if usrp::target(&s.device).is_some() {
-                s.rate = usrp::RATE;
-            }
-        }
+    pub fn start(cfg: Config, tone: Option<(f32, f32, bool)>, emit: impl Fn(Event) -> bool + Send + 'static) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let running = std::sync::Arc::new(());
         let alive = std::sync::Arc::downgrade(&running);
         std::thread::spawn(move || {
             let _running = running;
+            // Recording and playing take turns; the connection to a radio stays.
+            let _radio = [&cfg.input, &cfg.output].map(|s| usrp::target(&s.device).and_then(Result::ok).map(usrp::Link::get));
             let mut w = Worker { cfg, tone, emit, rx, last_error: None, progress: Instant::now(), dead_at: None };
             while let Some(next) = w.capture() {
                 if w.play(next).is_none() {

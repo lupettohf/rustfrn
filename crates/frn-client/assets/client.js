@@ -74,7 +74,8 @@ function wirePicker(s, now, common, editor) {
   if (!found) return null;
   const w = now ? wire(now) : {}, dir = s.key === 'COS' ? 'in' : 'out';
   if (!w || (w.vox && s.key !== 'COS') || free.has(editor.id(s))) return typed(s, now, common, editor);
-  const groups = found.ports.map((p) => {
+  // A radio takes no other signal than its own transmitter.
+  const groups = found.ports.filter((p) => p.names[0] !== RADIO || ['PTT', 'COS'].includes(s.key)).map((p) => {
     // Keep the name that is set if the port has several.
     const name = p.names.includes(w.port) ? w.port : p.names[0], kind = name.split(':')[0];
     const lines = WIRES[kind][dir];

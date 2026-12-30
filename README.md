@@ -71,10 +71,10 @@ PTT=USRP:auto:PTT:N
 COS=USRP:auto:COS:N
 ```
 
-With several radios, write the address of one instead of `auto`, such as `USRP:12.152.116.66`. The
+The computer must be connected to the radio directly. With several radios, write the address of one instead of `auto`, such as `USRP:12.152.116.66`. The
 address of a radio with a fixed one, such as `192.168.10.1`, can only be set in the file. Do not turn
 the volume of the radio to zero: on some models the client hears nothing then. The radio ends a
-transmission after 3 minutes at the latest.
+transmission after 3 minutes, so the client pauses shortly before that, even if `PttMaxTime` is longer.
 
 **Status:** new. Tested with a simulated radio only.
 

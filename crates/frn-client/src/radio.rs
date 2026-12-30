@@ -44,7 +44,7 @@ enum Line {
     Rts,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 enum Kind {
     Com { dev: PathBuf, line: Line },
     Cm108 { dev: PathBuf, mask: u8 },
@@ -54,7 +54,7 @@ enum Kind {
     Ctrl,
     Sinus { freq: f32, amp: f32 },
     /// The radio does it itself.
-    Usrp,
+    Usrp(Arc<Link>),
 }
 
 #[cfg(windows)]
@@ -121,7 +121,6 @@ pub struct Wire {
     inverted: bool,
     text: String,
     port: Option<Port>,
-    radio: Option<Arc<Link>>,
     /// Last level seen, kept while the device reports nothing new.
     level: bool,
     retry: Instant,
@@ -173,7 +172,6 @@ impl Wire {
         };
         let need_dev = |d: Option<PathBuf>| d.filter(|_| !dev.is_empty()).ok_or(format!("{ty}: Device not found"));
         let mut mode = get(3);
-        let mut radio = None;
         let kind = match ty.as_str() {
             "COM" => {
                 let (line, out) = match wire.as_str() {
@@ -214,6 +212,7 @@ impl Wire {
                 }
                 Kind::Gpio(Path::new("/sys/class/gpio").join(dir).join("value"))
             }
+            "USRP" if output && role != "PTT" => return not_allowed(),
             "USRP" => {
                 direction(match wire.as_str() {
                     "PTT" => Some(true),
@@ -221,10 +220,9 @@ impl Wire {
                     _ => None,
                 })?;
                 let to = usrp::target(&format!("USRP:{dev}")).and_then(Result::ok).ok_or("USRP: Device not found")?;
-                radio = Some(Link::get(to));
                 // Both ends agree on what is on.
                 mode = "";
-                Kind::Usrp
+                Kind::Usrp(Link::get(to))
             }
             "VOX" => match dev.parse() {
                 _ if role != "COS" => return not_allowed(),
@@ -258,7 +256,6 @@ impl Wire {
             inverted,
             text,
             port: None,
-            radio,
             level: false,
             retry: Instant::now(),
             failed: false,
@@ -290,7 +287,7 @@ impl Wire {
         }
     }
     pub fn is_ctrl(&self) -> bool {
-        self.kind == Kind::Ctrl
+        matches!(self.kind, Kind::Ctrl)
     }
     /// Tone on the second sound channel: frequency, amplitude, channels swapped.
     pub fn tone(&self) -> Option<(f32, f32, bool)> {
@@ -360,7 +357,7 @@ impl Wire {
                 }
                 self.port.as_mut().map_or(Ok(()), |p| p.report(&report))
             }
-            Kind::Usrp => self.radio.as_ref().map_or(Ok(()), |r| r.key(v)),
+            Kind::Usrp(r) => r.key(v),
             Kind::Vox(_) | Kind::Ctrl | Kind::Sinus { .. } => return,
         };
         match r {
@@ -412,7 +409,7 @@ impl Wire {
                 }
                 self.level
             }
-            Kind::Usrp => match self.radio.as_ref().map_or(Ok(false), |r| r.signal()) {
+            Kind::Usrp(r) => match r.signal() {
                 Ok(v) => {
                     self.failed = false;
                     v
