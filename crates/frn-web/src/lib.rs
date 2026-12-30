@@ -38,7 +38,10 @@ pub trait App: Send + Sync + 'static {
 pub struct Stream {
     /// Takes what the page sends. Must not block.
     pub input: Box<dyn FnMut(Frame) + Send>,
-    pub output: mpsc::Receiver<Frame>,
+    /// Sound. What comes too fast for the page is left out.
+    pub output: mpsc::Receiver<Vec<u8>>,
+    /// Texts, of which none gets lost.
+    pub replies: mpsc::UnboundedReceiver<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

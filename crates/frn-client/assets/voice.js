@@ -43,7 +43,7 @@ class Resampler {
 }
 
 export const voice = { listening: false, mic: null, talk: null, level: 0 };
-let context, socket, retry, up, down, next = 0, pending = [], pressed = false, track;
+let context, socket, retry, up, down, next = 0, pending = [], pressed = null, turn = 0, asked = 0, failures = 0, track;
 
 const wanted = () => voice.listening || voice.mic === 'on';
 const send = (data) => { if (socket?.readyState === WebSocket.OPEN) socket.send(data); };
@@ -63,14 +63,23 @@ function connect() {
   const at = new URL('api/stream', document.baseURI);
   at.protocol = at.protocol.replace('http', 'ws');
   const s = new WebSocket(at);
+  let opened = false, refused = '';
   socket = s;
   s.binaryType = 'arraybuffer';
-  s.onopen = () => { if (voice.listening) s.send('listen'); };
-  s.onmessage = ({ data }) => (typeof data === 'string' ? told(JSON.parse(data)) : play(new Int16Array(data)));
+  s.onopen = () => { opened = true; if (voice.listening) s.send('listen'); };
+  s.onmessage = ({ data }) => {
+    if (typeof data !== 'string') return play(new Int16Array(data));
+    const m = JSON.parse(data);
+    if (m.refused) refused = message(m.refused);
+    else if (m.turn === turn) told(m);
+  };
   s.onclose = () => {
     if (socket !== s) return;
     socket = null;
     if (voice.talk) told({ talk: 'off', why: 'The program does not answer.' });
+    failures = opened && !refused ? 0 : failures + 1;
+    // Once is enough, and the first may be a restart.
+    if (failures === 2) toast(refused || tr('There is no voice connection to the program.'), true);
     if (wanted()) retry = setTimeout(connect, 2000);
   };
 }
@@ -80,11 +89,15 @@ function follow() {
   const s = socket;
   socket = null;
   s?.close();
+  // It would keep the sound device awake. While the browser asks for the microphone it is needed.
+  if (voice.mic) return;
+  context?.close();
+  context = up = null;
+  next = 0;
 }
 
 function told({ talk, why }) {
-  // The answer to an earlier press must not end this one.
-  if (talk === 'off') pressed = false;
+  if (talk === 'off') pressed = null;
   voice.talk = talk === 'off' ? null : talk;
   if (why) toast(message(why), true);
   render();
@@ -109,6 +122,7 @@ function play(pcm) {
 
 export function listen(on) {
   voice.listening = on;
+  failures = 0;
   if (on) wake();
   send(on ? 'listen' : 'deaf');
   follow();
@@ -123,14 +137,21 @@ export const barred = () => (isSecureContext && navigator.mediaDevices ? '' : tr
 export async function microphone(on) {
   if (!on) return close();
   if (voice.mic) return;
+  // Switched off, and perhaps on again, while the browser asks.
+  const mine = ++asked;
+  let stream;
+  const stale = () => { if (mine !== asked) stream?.getTracks().forEach((t) => t.stop()); return mine !== asked; };
   wake();
+  failures = 0;
   voice.mic = 'asking';
   render();
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (stale()) return;
     [track] = stream.getAudioTracks();
     track.onended = close;
     await context.audioWorklet.addModule('mic.js');
+    if (stale()) return;
     const source = context.createMediaStreamSource(stream), node = new AudioWorkletNode(context, 'mic', { channelCount: 1, channelCountMode: 'explicit' });
     track.stopAll = () => { source.disconnect(); node.disconnect(); node.port.onmessage = null; };
     down = new Resampler(context.sampleRate, RATE);
@@ -141,6 +162,7 @@ export async function microphone(on) {
     voice.mic = 'on';
     follow();
   } catch (e) {
+    if (stale()) return;
     close();
     toast(e.name === 'NotAllowedError' ? tr('The browser does not allow the microphone. Change that in the settings of this page in the browser.')
       : e.name === 'NotFoundError' ? tr('No microphone was found.') : tr('The microphone does not work: {0}', e.message), true);
@@ -149,6 +171,9 @@ export async function microphone(on) {
 }
 function close() {
   release();
+  asked++;
+  turn++; // no answer counts any more
+  voice.talk = null;
   track?.stopAll?.();
   track?.stop();
   track = null;
@@ -162,27 +187,33 @@ function recorded(sound) {
   pending.push(...down.run(sound));
   while (pending.length >= BLOCK) {
     const b = pending.splice(0, BLOCK);
-    voice.level = Math.round(100 * Math.max(...b.map(Math.abs)));
+    voice.level = Math.min(100, Math.round(100 * Math.max(...b.map(Math.abs))));
     const e = document.getElementById('mic-level');
-    if (e) e.value = Math.min(voice.level, 100);
-    if (pressed) send(Int16Array.from(b, (v) => Math.max(-1, Math.min(1, v)) * 32767));
+    if (e) e.value = voice.level;
+    if (pressed !== null) send(Int16Array.from(b, (v) => Math.max(-1, Math.min(1, v)) * 32767));
   }
 }
 
-export function press() {
-  if (pressed || voice.mic !== 'on') return;
-  if (socket?.readyState !== WebSocket.OPEN) return toast(tr('The program does not answer.'), true);
-  pressed = true;
+/** `by` is the pointer or the key, which also has to let go. */
+export function press(by) {
+  if (pressed !== null || voice.mic !== 'on') return;
+  if (socket?.readyState !== WebSocket.OPEN) return toast(tr('There is no voice connection to the program.'), true);
+  pressed = by;
+  turn++;
   pending = [];
   voice.talk = 'wait';
-  send('talk');
+  send(`talk ${turn}`);
   render();
 }
-export function release() {
-  if (!pressed) return;
-  pressed = false;
+function release() {
+  if (pressed === null) return;
+  pressed = null;
   send('end');
 }
+// Anywhere: the page may have moved under the finger, or drawn the button anew.
+for (const e of ['pointerup', 'pointercancel']) addEventListener(e, (ev) => { if (ev.pointerId === pressed) release(); });
+addEventListener('keyup', (ev) => { if (ev.key === pressed) release(); });
+addEventListener('signedout', () => { if (voice.mic) microphone(false); if (voice.listening) listen(false); });
 // Whatever takes the page away also lets go of the button.
 addEventListener('blur', release);
 addEventListener('hashchange', release);

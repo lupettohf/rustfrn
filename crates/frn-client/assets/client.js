@@ -1,5 +1,5 @@
 import { client, describe, head, h, tr, icon, call, act, ask, field, duration, menu, table, messages, message, air, run, link, span, when, Settings, Assistant, assistantLink, toast } from './ui.js';
-import { voice, listen, microphone, barred, press, release } from './voice.js';
+import { voice, listen, microphone, barred, press } from './voice.js';
 
 // ---- devices of the computer
 
@@ -135,25 +135,26 @@ const meter = (s) => {
 const signal = (s) => h('span.tag', { class: s.ptt_on ? 'tx' : s.carrier ? 'rx' : null }, s.ptt_on ? tr('transmitter on') : s.carrier ? tr('signal') : tr('no signal'));
 
 /** Listening and talking with the browser. The button works like the one of a radio. */
+/** `live`: the page itself knows the state, not the program. */
+const toggle = (label, help, on, set, disabled, live) => h('label.check', null,
+  h('input.switch', { type: 'checkbox', role: 'switch', 'data-live': live, checked: on, disabled, onchange: (ev) => set(ev.target.checked) }),
+  h('span', null, label, help ? h('div.soft.small', null, help) : null));
+const remote = (method) => (on) => act(() => call(method, { on }));
+
 function talking(s) {
-  const toggle = (label, help, on, set, disabled) => h('label.check', null, h('input.switch', { type: 'checkbox', role: 'switch', checked: on, disabled, onchange: (ev) => set(ev.target.checked) }),
-    h('span', null, label, help ? h('div.soft.small', null, help) : null));
-  const key = (what) => (ev) => { if (ev.key === ' ' || ev.key === 'Enter') { ev.preventDefault(); if (!ev.repeat) what(); } };
   const label = { wait: tr('Wait…'), on: tr('On the air') }[voice.talk] || tr('Hold to talk');
   return h('section.panel.voice', { 'aria-label': tr('Voice in this browser') }, h('div.pad.row', null,
-    toggle(tr('Listen here'), '', voice.listening, listen),
-    toggle(tr('Microphone'), barred(), !!voice.mic, microphone, !!barred()),
+    toggle(tr('Listen here'), '', voice.listening, listen, false, true),
+    toggle(tr('Microphone'), barred(), !!voice.mic, microphone, !!barred(), true),
     voice.mic === 'on' ? [
-      h('progress.meter', { id: 'mic-level', max: 100, value: Math.min(voice.level, 100), 'aria-label': tr('Microphone') }),
+      h('progress.meter', { id: 'mic-level', max: 100, value: voice.level, 'aria-label': tr('Microphone') }),
       h('button.talk', { type: 'button', class: voice.talk === 'on' ? 'on' : null, disabled: s.state !== 'online',
-        onpointerdown: (ev) => { if (ev.button === 0) { ev.target.setPointerCapture(ev.pointerId); press(); } }, onpointerup: release, onpointercancel: release, onlostpointercapture: release,
-        onkeydown: key(press), onkeyup: key(release), onblur: release, oncontextmenu: (ev) => ev.preventDefault() }, label)] : null));
+        onpointerdown: (ev) => { if (ev.button === 0) { ev.target.setPointerCapture(ev.pointerId); press(ev.pointerId); } },
+        onkeydown: (ev) => { if (ev.key === ' ' || ev.key === 'Enter') { ev.preventDefault(); if (!ev.repeat) press(ev.key); } }, oncontextmenu: (ev) => ev.preventDefault() }, label)] : null));
 }
 
 function station(s) {
   const c = connection(s);
-  const toggle = (label, help, on, method, disabled) => h('label.check', null, h('input.switch', { type: 'checkbox', role: 'switch', checked: on, disabled, onchange: (ev) => act(() => call(method, { on: ev.target.checked })) }),
-    h('span', null, label, help ? h('div.soft.small', null, help) : null));
   const people = s.clients.map((p) => h('tr', { 'data-key': p.id, class: s.receiving?.id === p.id ? 'rx' : null },
     client(p),
     h('td', null, h('div.row', null, p.id === s.id ? h('span.tag', null, tr('this station')) : null, p.muted ? h('span.tag.warn', null, icon('mute'), tr('muted')) : null, !p.may_talk ? h('span.tag.warn', null, tr('listens only')) : null)),
@@ -174,8 +175,8 @@ function station(s) {
       h('div.stack', null,
         h('section.panel', { 'aria-label': tr('Radio') }, h('div.bar', null, h('h2', null, tr('Radio')), signal(s)),
           h('div.pad.stack', null, meter(s),
-            toggle(tr('Use the transmitter'), s.ptt_wired ? '' : tr('Not set up in the settings.'), s.ptt, 'ptt', !s.ptt_wired),
-            toggle(tr('Listen to the receiver'), '', s.cos, 'cos'))),
+            toggle(tr('Use the transmitter'), s.ptt_wired ? '' : tr('Not set up in the settings.'), s.ptt, remote('ptt'), !s.ptt_wired),
+            toggle(tr('Listen to the receiver'), '', s.cos, remote('cos')))),
         messages(s.messages, s.state === 'online' ? (text) => call('say', { text }) : null,
           s.messages_on ? null : tr('Receiving is off, see Settings, Protocol.')),
         h('section.panel', { 'aria-label': tr('Connection') }, h('div.bar', null, h('h2', null, tr('Connection')), h('button', { type: 'button', onclick: () => act(() => call('reload'), tr('Configuration files read again')) }, tr('Read configuration files again'))), h('dl.facts.pad', null, [

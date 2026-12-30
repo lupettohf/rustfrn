@@ -99,7 +99,8 @@ function morph(old, fresh) {
     if (a.name === 'value' && 'value' in old && old.nodeName !== 'PROGRESS') old.value = a.value;
   }
   for (const k of ['onclick', 'onsubmit', 'onchange', 'oninput']) old[k] = fresh[k];
-  if (old.type === 'checkbox' && old !== document.activeElement) old.checked = fresh.checked;
+  // One that was just clicked waits for the program, unless the page itself knows.
+  if (old.type === 'checkbox' && (old !== document.activeElement || 'live' in old.dataset)) old.checked = fresh.checked;
   if (old.dataset.keep !== undefined) return;
   children(old, [...fresh.childNodes]);
 }
@@ -574,7 +575,7 @@ export const link = (...parts) => `#/${parts.map(encodeURIComponent).join('/')}`
  */
 export function run(spec) {
   app = spec;
-  signedOut = () => { signed = false; state = null; render(); };
+  signedOut = () => { signed = false; state = null; dispatchEvent(new Event('signedout')); render(); };
   addEventListener('hashchange', go);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   refresh().then(go);

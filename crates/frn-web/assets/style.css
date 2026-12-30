@@ -267,6 +267,7 @@ dialog .row { justify-content: flex-end; }
   .set { grid-template-columns: minmax(0, 1fr); }
   .steps { display: none; }
   .talk { flex: 1 0 100%; }
+  .voice .meter { max-width: none; }
   .steps-short, .lead h2, .lead:not(:has(p)) { display: block; }
   button, a.button, input:not([type=checkbox]), select, .nav a { min-height: 2.75rem; }
 }

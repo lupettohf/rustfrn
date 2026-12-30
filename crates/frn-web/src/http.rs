@@ -311,6 +311,10 @@ fn host_allowed(authority: &str, hosts: &[String]) -> bool {
     h == "localhost" || h.parse::<IpAddr>().is_ok() || hosts.contains(&h)
 }
 
+fn host(h: &HeaderMap) -> &str {
+    h.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("")
+}
+
 /// Whether the browser names our own page as the sender. Proxies may replace
 /// the host name, so the origin may also be one of the configured names.
 fn own_origin(h: &HeaderMap, authority: &str, hosts: &[String]) -> Option<bool> {
@@ -320,15 +324,19 @@ fn own_origin(h: &HeaderMap, authority: &str, hosts: &[String]) -> Option<bool> 
     }))
 }
 
+/// What the browser itself says about the sender, if it does.
+fn same_site(h: &HeaderMap) -> bool {
+    h.get("sec-fetch-site").is_none_or(|s| s == "same-origin")
+}
+
 /// Whether a request may change something: sent by our own page, not by
 /// another one that the user has open.
 fn from_own_page(h: &HeaderMap, authority: &str, hosts: &[String]) -> bool {
     let get = |k: &str| h.get(k).map(|v| v.to_str().unwrap_or("?"));
     let origin_ok = own_origin(h, authority, hosts) != Some(false);
-    let site_ok = get("sec-fetch-site").is_none_or(|s| s == "same-origin");
     let json = get("content-type").is_some_and(|t| t.split(';').next().is_some_and(|t| t.trim() == "application/json"));
     // Needs a CORS preflight from anywhere else, which is never granted.
-    origin_ok && site_ok && json && get("x-frn").is_some()
+    origin_ok && same_site(h) && json && get("x-frn").is_some()
 }
 
 /// Proxies add themselves at the end of `X-Forwarded-For`; the client is the
@@ -501,15 +509,18 @@ async fn call(State(w): State<Arc<Web>>, Path(method): Path<String>, headers: He
 /// Browsers let any page open such a connection, and send our cookie along to
 /// some of them: only our own page may.
 async fn stream(State(w): State<Arc<Web>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
-    if own_origin(&headers, host, &w.cfg.hosts) != Some(true) {
+    if own_origin(&headers, host(&headers), &w.cfg.hosts) != Some(true) || !same_site(&headers) {
         return fail(StatusCode::FORBIDDEN, "The request did not come from this page.");
     }
     let Some(token) = w.token(&headers).filter(|t| w.auth.valid(t)).map(str::to_owned) else {
         return fail(StatusCode::UNAUTHORIZED, "Log in first.");
     };
     let Ok(slot) = w.streams.clone().try_acquire_owned() else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "Too many browsers are listening.");
+        // Pages cannot read the answer to a refused upgrade.
+        return upgrade.on_upgrade(|mut ws| async move {
+            let why = json!({ "refused": "Too many browsers are listening." });
+            let _ = tokio::time::timeout(STREAM_CHECK, ws.send(Message::Text(why.to_string().into()))).await;
+        });
     };
     let web = w.clone();
     match blocking(move || web.app.stream()).await {
@@ -540,9 +551,12 @@ async fn pump(mut ws: WebSocket, mut s: Stream, w: &Web, token: &str) {
                 }
                 continue;
             }
-            f = s.output.recv() => match f {
-                Some(Frame::Text(t)) => Message::Text(t.into()),
-                Some(Frame::Data(d)) => Message::Binary(d.into()),
+            t = s.replies.recv() => match t {
+                Some(t) => Message::Text(t.into()),
+                None => return,
+            },
+            d = s.output.recv() => match d {
+                Some(d) => Message::Binary(d.into()),
                 None => return,
             },
             _ = check.tick() => {
